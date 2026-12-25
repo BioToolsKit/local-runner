@@ -32,12 +32,23 @@ from .preparation_jobs import (
     PreparationJobManager,
     PreparationNotFoundError,
 )
+from .p2rank import P2RankNotInstalledError, check_p2rank
+from .pocket_jobs import (
+    MAX_POCKET_INPUT_BYTES,
+    MAX_LIGAND_REFERENCE_BYTES,
+    PocketArtifactNotFoundError,
+    PocketBusyError,
+    PocketConflictError,
+    PocketJobManager,
+    PocketNotFoundError,
+)
 from .vina import DockingSettings, _validate_settings
 
 DEFAULT_ALLOWED_ORIGIN = "https://biotoolskit.github.io"
 MAX_JSON_BYTES = 16 * 1024
 MAX_JOB_JSON_BYTES = 24 * 1024 * 1024
 MAX_PREPARATION_JSON_BYTES = 12 * 1024 * 1024
+MAX_POCKET_JSON_BYTES = 30 * 1024 * 1024
 PAIRING_TTL_SECONDS = 600
 MAX_PAIRING_ATTEMPTS = 5
 
@@ -237,6 +248,65 @@ def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
     raise ValueError("Ligand input_format must be 'sdf' or 'smiles'.")
 
 
+
+
+def _parse_pocket_request(payload: dict[str, object]) -> dict[str, object]:
+    """Validate P2Rank requests; never accept filesystem paths or command strings."""
+    allowed = {
+        "input_format", "file_base64", "profile", "chains", "max_pockets",
+        "margin", "ligand_pdbqt_base64",
+    }
+    required = {"input_format", "file_base64"}
+    if not required.issubset(payload) or set(payload) - allowed:
+        raise ValueError(
+            "Pocket prediction accepts input_format, file_base64, and optional "
+            "profile, chains, max_pockets, margin, and ligand_pdbqt_base64."
+        )
+    input_format = payload["input_format"]
+    if input_format not in {"pdb", "cif"}:
+        raise ValueError("Pocket prediction accepts PDB or mmCIF files only.")
+    profile = payload.get("profile", "default")
+    if profile not in {"default", "alphafold"}:
+        raise ValueError("profile must be 'default' or 'alphafold'.")
+    chains = payload.get("chains")
+    if chains is not None and not isinstance(chains, str):
+        raise ValueError("chains must be a comma-separated string or '*'.")
+    max_pockets = _integer(payload.get("max_pockets", 12), "max_pockets", 1, 25)
+    margin = _number(payload.get("margin", 6.0), "margin")
+    if not 2.0 <= margin <= 15.0:
+        raise ValueError("margin must be between 2 and 15 Angstroms.")
+    ligand_bytes = None
+    if payload.get("ligand_pdbqt_base64") is not None:
+        ligand_bytes = _decode_file_field(
+            payload["ligand_pdbqt_base64"],
+            "ligand_pdbqt_base64",
+            MAX_LIGAND_REFERENCE_BYTES,
+        )
+    return {
+        "input_format": input_format,
+        "data": _decode_file_field(
+            payload["file_base64"], "file_base64", MAX_POCKET_INPUT_BYTES
+        ),
+        "profile": profile,
+        "chains": chains,
+        "max_pockets": max_pockets,
+        "margin": margin,
+        "ligand_pdbqt": ligand_bytes,
+    }
+
+
+def _p2rank_capability() -> dict[str, object]:
+    try:
+        result = check_p2rank()
+        return {
+            "installed": True,
+            "version": result["version"],
+            "java_major": result["java_major"],
+            "directory": result["directory"],
+        }
+    except P2RankNotInstalledError as exc:
+        return {"installed": False, "reason": str(exc), "version": None}
+
 class LocalRunnerHTTPServer(ThreadingHTTPServer):
     """Threaded HTTP server bound exclusively to IPv4 loopback."""
 
@@ -251,6 +321,7 @@ class LocalRunnerHTTPServer(ThreadingHTTPServer):
         pairing_code: str | None = None,
         job_manager: DockingJobManager | None = None,
         preparation_manager: PreparationJobManager | None = None,
+        pocket_manager: PocketJobManager | None = None,
     ) -> None:
         if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
             raise ValueError("Port must be an integer from 0 to 65535.")
@@ -264,6 +335,7 @@ class LocalRunnerHTTPServer(ThreadingHTTPServer):
         self._state_lock = threading.Lock()
         self.job_manager = job_manager or DockingJobManager()
         self.preparation_manager = preparation_manager or PreparationJobManager(root=self.job_manager.root)
+        self.pocket_manager = pocket_manager or PocketJobManager(root=self.job_manager.root)
         self._operation_lock = threading.Lock()
         super().__init__(("127.0.0.1", port), _RequestHandler)
 
@@ -446,6 +518,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         if path == "/v1/capabilities":
             if not self._authorized():
                 return
+            p2rank_info = _p2rank_capability()
             self._send_json(200, {
                 "api_version": 1,
                 "runner_version": __version__,
@@ -455,9 +528,21 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     "job_status", "cancel_job", "download_artifact", "cleanup_job",
                     "prepare_receptor", "prepare_ligand", "preparation_status",
                     "download_preparation_artifact", "cleanup_preparation",
+                    "predict_pockets", "pocket_prediction_status",
+                    "download_pocket_artifact", "cleanup_pocket_prediction",
                 ],
                 "job_submission_enabled": True,
                 "preparation_submission_enabled": True,
+                "pocket_prediction_enabled": p2rank_info["installed"],
+                "pocket_prediction": {
+                    **p2rank_info,
+                    "supported_formats": ["pdb", "cif"],
+                    "maximum_input_bytes": MAX_POCKET_INPUT_BYTES,
+                    "maximum_pockets": 25,
+                    "box_margin_angstrom_default": 6.0,
+                    "ligand_aware_margin": True,
+                    "blind_docking": False,
+                },
                 "preparation": {
                     "receptor_formats": ["pdb"],
                     "ligand_file_formats": ["sdf"],
@@ -504,6 +589,35 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "preparation_artifact_not_found", "message": str(exc)})
             except PreparationConflictError as exc:
                 self._send_json(409, {"error": "preparation_not_completed", "message": str(exc)})
+            return
+
+        pocket_status_match = re.fullmatch(r"/v1/pockets/([0-9a-f]{32})", path)
+        if pocket_status_match:
+            if not self._authorized():
+                return
+            try:
+                self._send_json(200, self.server.pocket_manager.get(pocket_status_match.group(1)))
+            except PocketNotFoundError as exc:
+                self._send_json(404, {"error": "pocket_prediction_not_found", "message": str(exc)})
+            return
+
+        pocket_file_match = re.fullmatch(
+            r"/v1/pockets/([0-9a-f]{32})/files/([A-Za-z0-9._-]+)", path
+        )
+        if pocket_file_match:
+            if not self._authorized():
+                return
+            try:
+                artifact_path, filename = self.server.pocket_manager.artifact(
+                    pocket_file_match.group(1), pocket_file_match.group(2)
+                )
+                self._send_file(artifact_path, filename)
+            except PocketNotFoundError as exc:
+                self._send_json(404, {"error": "pocket_prediction_not_found", "message": str(exc)})
+            except PocketArtifactNotFoundError as exc:
+                self._send_json(404, {"error": "pocket_artifact_not_found", "message": str(exc)})
+            except PocketConflictError as exc:
+                self._send_json(409, {"error": "pocket_prediction_not_completed", "message": str(exc)})
             return
 
         status_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})", path)
@@ -582,6 +696,53 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"paired": True, "token_type": "Bearer", "token": token})
             return
 
+        if path == "/v1/pockets":
+            if not self._authorized():
+                self.close_connection = True
+                return
+            payload = self._read_json(MAX_POCKET_JSON_BYTES)
+            if payload is None:
+                return
+            try:
+                request_data = _parse_pocket_request(payload)
+                with self.server._operation_lock:
+                    if self.server.job_manager.is_busy():
+                        raise PocketBusyError(
+                            "A docking job is active. Wait for it to finish before predicting pockets."
+                        )
+                    if self.server.preparation_manager.is_busy():
+                        raise PocketBusyError(
+                            "A structure-preparation task is active. Wait for it to finish before predicting pockets."
+                        )
+                    pocket_job = self.server.pocket_manager.submit(
+                        request_data["data"],
+                        input_format=request_data["input_format"],
+                        profile=request_data["profile"],
+                        chains=request_data["chains"],
+                        max_pockets=request_data["max_pockets"],
+                        margin=request_data["margin"],
+                        ligand_pdbqt=request_data["ligand_pdbqt"],
+                    )
+            except P2RankNotInstalledError as exc:
+                self._send_json(503, {"error": "p2rank_not_installed", "message": str(exc)})
+                return
+            except PocketBusyError as exc:
+                self._send_json(409, {"error": "pocket_prediction_busy", "message": str(exc)})
+                return
+            except (ValueError, TypeError, binascii.Error) as exc:
+                self._send_json(400, {"error": "invalid_pocket_request", "message": str(exc)})
+                return
+            except OSError as exc:
+                self._send_json(500, {"error": "pocket_storage_error", "message": str(exc)})
+                return
+            pocket_id = str(pocket_job["pocket_prediction_id"])
+            self._send_json(202, {
+                "pocket_prediction": pocket_job,
+                "status_url": f"/v1/pockets/{pocket_id}",
+                "files_url": f"/v1/pockets/{pocket_id}/files",
+            })
+            return
+
         if path == "/v1/preparations":
             if not self._authorized():
                 self.close_connection = True
@@ -595,6 +756,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     if self.server.job_manager.is_busy():
                         raise PreparationBusyError(
                             "A docking job is active. Wait for it to finish before preparing another structure."
+                        )
+                    if self.server.pocket_manager.is_busy():
+                        raise PreparationBusyError(
+                            "A pocket-prediction task is active. Wait for it to finish before preparing another structure."
                         )
                     if request_data["structure_type"] == "receptor":
                         preparation = self.server.preparation_manager.submit_receptor(
@@ -644,6 +809,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
                         raise JobBusyError(
                             "A structure-preparation task is active. Wait for it to finish before docking."
                         )
+                    if self.server.pocket_manager.is_busy():
+                        raise JobBusyError(
+                            "A pocket-prediction task is active. Wait for it to finish before docking."
+                        )
                     job = self.server.job_manager.submit(
                         receptor_bytes,
                         ligand_bytes,
@@ -665,6 +834,27 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "status_url": f"/v1/jobs/{job_id}",
                 "cancel_url": f"/v1/jobs/{job_id}/cancel",
             })
+            return
+
+        pocket_cleanup_match = re.fullmatch(
+            r"/v1/pockets/([0-9a-f]{32})/cleanup", path
+        )
+        if pocket_cleanup_match:
+            if not self._authorized():
+                self.close_connection = True
+                return
+            if not self._require_empty_body():
+                return
+            try:
+                self._send_json(
+                    200, self.server.pocket_manager.cleanup(pocket_cleanup_match.group(1))
+                )
+            except PocketNotFoundError as exc:
+                self._send_json(404, {"error": "pocket_prediction_not_found", "message": str(exc)})
+            except PocketConflictError as exc:
+                self._send_json(409, {"error": "pocket_prediction_cannot_be_deleted", "message": str(exc)})
+            except OSError as exc:
+                self._send_json(500, {"error": "pocket_prediction_cleanup_failed", "message": str(exc)})
             return
 
         preparation_cleanup_match = re.fullmatch(
@@ -734,6 +924,7 @@ def create_local_server(
     pairing_code: str | None = None,
     job_manager: DockingJobManager | None = None,
     preparation_manager: PreparationJobManager | None = None,
+    pocket_manager: PocketJobManager | None = None,
 ) -> LocalRunnerHTTPServer:
     """Create (but do not start) a loopback-only API server."""
     return LocalRunnerHTTPServer(
@@ -742,6 +933,7 @@ def create_local_server(
         pairing_code=pairing_code,
         job_manager=job_manager,
         preparation_manager=preparation_manager,
+        pocket_manager=pocket_manager,
     )
 
 
@@ -757,7 +949,7 @@ def serve_local_api(
     print(f"Allowed website origin: {server.allowed_origin}")
     print(f"One-time pairing code (valid for {PAIRING_TTL_SECONDS // 60} minutes):")
     print(server.pairing_code_for_display)
-    print("Press Ctrl+C to stop. One local docking or preparation task can run at a time.", flush=True)
+    print("Press Ctrl+C to stop. One local docking, preparation, or pocket-prediction task can run at a time.", flush=True)
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:

@@ -205,6 +205,41 @@ The check confirms that Vina, RDKit and the Meeko receptor/ligand preparation
 commands can be found.
 
 
+
+## Local pocket prediction with P2Rank (0.5.0)
+
+BioToolsKit Dock can optionally install the stable P2Rank 2.5.1 release locally.
+The release archive is approximately 276 MiB and is downloaded only when the
+user explicitly runs `biotoolskit-dock install-p2rank`; it is not downloaded
+during the normal Dock setup.
+
+Requirements:
+- Java 17 or later on PATH.
+- Windows: Git for Windows / Git Bash. P2Rank's official guide recommends
+  running its launcher from Git Bash on Windows.
+
+Install and check:
+```cmd
+biotoolskit-dock install-p2rank
+biotoolskit-dock check --pocket
+```
+
+The paired API exposes local asynchronous pocket prediction for PDB and mmCIF
+structures. Choose `default` for X-ray crystal structures and `alphafold`
+for AlphaFold, ESMFold, NMR or cryo-EM structures. P2Rank returns ranked pocket
+scores, calibrated probabilities and residues; the API exports SAS points
+and derives candidate Vina boxes from each pocket's point bounds. If a prepared
+ligand PDBQT is supplied, the box margin is at least half its longest
+coordinate dimension; otherwise a configurable 6 Å default margin is used.
+
+A generated box is marked unusable when any dimension exceeds Dock's 50 Å
+per-axis limit. This first P2Rank milestone does not yet implement blind
+whole-protein docking or partition a large search space into overlapping boxes.
+
+References: [P2Rank releases](https://github.com/rdk/p2rank/releases),
+[P2Rank user guide](https://github.com/rdk/p2rank/blob/develop/documentation/user-guide.md),
+[P2Rank docking-box guidance](https://github.com/rdk/p2rank/blob/develop/documentation/docking.md).
+
 ## Local structure-preparation API (0.4.4)
 
 BioToolsKit Dock 0.4.4 exposes local asynchronous preparation operations through

@@ -11,6 +11,7 @@ from pathlib import Path
 from . import __version__
 from .api import DEFAULT_ALLOWED_ORIGIN, serve_local_api
 from .errors import ConfigurationError, RunnerError
+from .p2rank import check_p2rank, install_p2rank
 from .preparation import (
     check_chemistry_dependencies,
     prepare_ligand_from_sdf,
@@ -58,6 +59,32 @@ def build_parser() -> argparse.ArgumentParser:
         "--chemistry",
         action="store_true",
         help="Also check RDKit and both Meeko preparation commands.",
+    )
+    check.add_argument(
+        "--pocket",
+        action="store_true",
+        help="Also check local P2Rank and the Java/Git Bash runtime requirements.",
+    )
+
+    install_pockets = subparsers.add_parser(
+        "install-p2rank",
+        help="Download and install the stable P2Rank 2.5.1 pocket-prediction tool (about 276 MiB).",
+    )
+    install_pockets.add_argument(
+        "--directory",
+        type=Path,
+        help="Optional install directory. Defaults to the per-user BioToolsKit tools folder.",
+    )
+    install_pockets.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download and replace the managed P2Rank installation.",
+    )
+    install_pockets.add_argument(
+        "--timeout",
+        type=int,
+        default=120,
+        help="Network timeout in seconds for each download read (default: 120).",
     )
 
     install = subparsers.add_parser(
@@ -150,6 +177,25 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        if args.command == "install-p2rank":
+            try:
+                result = install_p2rank(
+                    args.directory,
+                    force=args.force,
+                    timeout_seconds=args.timeout,
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise ConfigurationError(str(exc)) from exc
+            action = "Downloaded and installed" if result.downloaded else "Already installed"
+            print(f"{action}: P2Rank {result.version}")
+            print(f"Directory: {result.install_directory}")
+            if result.sha256:
+                print(f"Local archive SHA-256: {result.sha256}")
+            print("Runtime: Java 17 or later")
+            if os.name == "nt":
+                print("Windows execution: Git Bash")
+            return 0
+
         if args.command == "check":
             binary = resolve_vina_binary(args.vina_bin)
             version = get_vina_version(binary)
@@ -161,6 +207,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"RDKit version: {chemistry['rdkit']}")
                 print(f"Meeko version: {chemistry['meeko']}")
                 print("Meeko receptor and ligand commands: available")
+            if args.pocket:
+                pockets = check_p2rank()
+                print(f"P2Rank version: {pockets['version']}")
+                print(f"P2Rank directory: {pockets['directory']}")
+                print(f"Java major version: {pockets['java_major']}")
+                if pockets["git_bash"]:
+                    print(f"Git Bash: {pockets['git_bash']}")
             return 0
 
         if args.command == "prepare-receptor":
