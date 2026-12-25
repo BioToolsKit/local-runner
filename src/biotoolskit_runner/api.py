@@ -33,6 +33,7 @@ from .preparation_jobs import (
     PreparationNotFoundError,
 )
 from .p2rank import P2RankNotInstalledError, check_p2rank
+from .structure_inspection import inspect_structure_request, MAX_INSPECTION_BYTES
 from .pocket_jobs import (
     MAX_POCKET_INPUT_BYTES,
     MAX_LIGAND_REFERENCE_BYTES,
@@ -49,6 +50,7 @@ MAX_JSON_BYTES = 16 * 1024
 MAX_JOB_JSON_BYTES = 24 * 1024 * 1024
 MAX_PREPARATION_JSON_BYTES = 12 * 1024 * 1024
 MAX_POCKET_JSON_BYTES = 30 * 1024 * 1024
+MAX_STRUCTURE_INSPECTION_JSON_BYTES = 18 * 1024 * 1024
 PAIRING_TTL_SECONDS = 600
 MAX_PAIRING_ATTEMPTS = 5
 
@@ -526,6 +528,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "operations": [
                     "health", "pair", "capabilities", "submit_docking",
                     "job_status", "cancel_job", "download_artifact", "cleanup_job",
+                    "inspect_structure",
                     "prepare_receptor", "prepare_ligand", "preparation_status",
                     "download_preparation_artifact", "cleanup_preparation",
                     "predict_pockets", "pocket_prediction_status",
@@ -548,6 +551,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     "ligand_file_formats": ["sdf"],
                     "ligand_text_formats": ["smiles"],
                     "maximum_input_bytes": MAX_PREPARATION_INPUT_BYTES,
+                    "inspection_formats": {
+                        "receptor": ["pdb", "cif", "mmcif"],
+                        "ligand": ["sdf", "smiles"],
+                    },
+                    "inspection_maximum_input_bytes": MAX_INSPECTION_BYTES,
                     "pH_enumeration": False,
                     "pocket_prediction": False,
                 },
@@ -741,6 +749,30 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "status_url": f"/v1/pockets/{pocket_id}",
                 "files_url": f"/v1/pockets/{pocket_id}/files",
             })
+            return
+
+        if path == "/v1/structures/inspect":
+            if not self._authorized():
+                self.close_connection = True
+                return
+            payload = self._read_json(MAX_STRUCTURE_INSPECTION_JSON_BYTES)
+            if payload is None:
+                return
+            try:
+                inspection = inspect_structure_request(payload)
+            except (ValueError, TypeError) as exc:
+                self._send_json(400, {
+                    "error": "invalid_structure_inspection_request",
+                    "message": str(exc),
+                })
+                return
+            except RuntimeError as exc:
+                self._send_json(503, {
+                    "error": "structure_inspection_unavailable",
+                    "message": str(exc),
+                })
+                return
+            self._send_json(200, {"inspection": inspection})
             return
 
         if path == "/v1/preparations":
