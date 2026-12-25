@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from biotoolskit_runner.errors import DockingExecutionError, InputValidationError
+from biotoolskit_runner.vina import DockingSettings, parse_affinities, run_vina
+
+
+def write_pdbqt(path: Path, atom_name: str = "C") -> Path:
+    path.write_text(
+        f"ATOM      1 {atom_name:<4} LIG A   1       1.000   2.000   3.000  1.00  0.00     0.000 C\nEND\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def base_settings(**overrides) -> DockingSettings:
+    values = dict(
+        center_x=0.0, center_y=0.0, center_z=0.0,
+        size_x=20.0, size_y=20.0, size_z=20.0,
+        cpu=2, exhaustiveness=8, num_modes=9,
+    )
+    values.update(overrides)
+    return DockingSettings(**values)
+
+
+def test_parse_affinity_table():
+    stdout = """
+    mode |   affinity | dist from best mode
+       1       -8.2       0.000      0.000
+       2       -7.9       1.120      2.400
+    """
+    rows = parse_affinities(stdout)
+    assert len(rows) == 2
+    assert rows[0].mode == 1
+    assert rows[0].affinity_kcal_mol == -8.2
+    assert rows[1].rmsd_ub == 2.4
+
+
+def test_rejects_non_pdbqt_file(tmp_path: Path):
+    receptor = tmp_path / "receptor.pdbqt"
+    ligand = tmp_path / "ligand.pdbqt"
+    receptor.write_text("HEADER    not an atom record\n", encoding="utf-8")
+    write_pdbqt(ligand)
+    with pytest.raises(InputValidationError, match="ATOM/HETATM"):
+        run_vina(receptor, ligand, base_settings(), vina_binary="vina", workdir=tmp_path / "job")
+
+
+def test_rejects_zero_box_dimension(tmp_path: Path):
+    receptor = write_pdbqt(tmp_path / "receptor.pdbqt")
+    ligand = write_pdbqt(tmp_path / "ligand.pdbqt")
+    with pytest.raises(InputValidationError, match="greater than zero"):
+        run_vina(receptor, ligand, base_settings(size_x=0.0), vina_binary="vina", workdir=tmp_path / "job")
+
+
+def test_successful_vina_run_creates_outputs_and_report(tmp_path: Path):
+    receptor = write_pdbqt(tmp_path / "receptor.pdbqt", "N")
+    ligand = write_pdbqt(tmp_path / "ligand.pdbqt", "C")
+    binary = tmp_path / "vina-mock"
+    binary.write_text("mock executable placeholder", encoding="utf-8")
+    job_dir = tmp_path / "job-success"
+
+    def fake_run(command, **kwargs):
+        if command[-1] == "--version":
+            return subprocess.CompletedProcess(command, 0, "AutoDock Vina 1.2.7\n", "")
+        out_path = Path(command[command.index("--out") + 1])
+        log_path = Path(command[command.index("--log") + 1])
+        out_path.write_text("MODEL 1\nENDMDL\n", encoding="utf-8")
+        log_path.write_text("Vina run log\n", encoding="utf-8")
+        return subprocess.CompletedProcess(
+            command, 0,
+            "mode | affinity | dist from best mode\n1 -8.2 0.000 0.000\n2 -7.9 1.120 2.400\n",
+            "",
+        )
+
+    with patch("biotoolskit_runner.vina.subprocess.run", side_effect=fake_run) as mocked_run:
+        result = run_vina(receptor, ligand, base_settings(), vina_binary=binary, workdir=job_dir)
+    assert result.status == "completed"
+    assert result.vina_version == "AutoDock Vina 1.2.7"
+    assert len(result.affinities) == 2
+    assert Path(result.output_file).is_file()
+    assert Path(result.vina_log).is_file()
+    assert Path(result.runner_log).is_file()
+    report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
+    assert report["status"] == "completed"
+    assert report["inputs"]["receptor"]["sha256"]
+    assert report["settings"]["exhaustiveness"] == 8
+    assert mocked_run.call_count == 2
+    assert all(call.kwargs.get("shell") is False for call in mocked_run.call_args_list)
+
+
+def test_nonzero_vina_exit_writes_failure_report(tmp_path: Path):
+    receptor = write_pdbqt(tmp_path / "receptor.pdbqt", "N")
+    ligand = write_pdbqt(tmp_path / "ligand.pdbqt", "C")
+    binary = tmp_path / "vina-mock"
+    binary.write_text("mock executable placeholder", encoding="utf-8")
+    job_dir = tmp_path / "job-failed"
+
+    def fake_run(command, **kwargs):
+        if command[-1] == "--version":
+            return subprocess.CompletedProcess(command, 0, "AutoDock Vina 1.2.7", "")
+        return subprocess.CompletedProcess(command, 2, "", "ERROR: invalid input\n")
+
+    with patch("biotoolskit_runner.vina.subprocess.run", side_effect=fake_run):
+        with pytest.raises(DockingExecutionError, match="exited with code 2"):
+            run_vina(receptor, ligand, base_settings(), vina_binary=binary, workdir=job_dir)
+    report = json.loads((job_dir / "run.json").read_text(encoding="utf-8"))
+    assert report["status"] == "failed"
+    assert report["return_code"] == 2
+    assert "invalid input" in report["stderr"]
+    assert (job_dir / "runner.log").is_file()
+
+
+def test_workdir_must_not_already_exist(tmp_path: Path):
+    receptor = write_pdbqt(tmp_path / "receptor.pdbqt", "N")
+    ligand = write_pdbqt(tmp_path / "ligand.pdbqt", "C")
+    existing = tmp_path / "already-here"
+    existing.mkdir()
+    binary = tmp_path / "vina-mock"
+    binary.write_text("mock executable placeholder", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        run_vina(receptor, ligand, base_settings(), vina_binary=binary, workdir=existing)
