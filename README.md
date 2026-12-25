@@ -337,3 +337,51 @@ results from this workflow.
 A project license has not yet been selected. Do not redistribute this project
 as an open-source release until the BioToolsKit maintainers choose and add a
 license. Meeko, RDKit and AutoDock Vina retain their respective licenses.
+
+## Local API (connectivity milestone)
+
+The Local API is an opt-in local service. It binds only to IPv4 loopback
+(\`127.0.0.1\)) and selects an available port by default. It does not listen on
+the LAN or the public internet.
+
+Start it from the activated runner environment:
+
+**Windows Command Prompt**
+\`\`\`bat
+biotoolskit-runner serve
+\`\`\`
+
+The terminal prints the chosen localhost URL and a one-time pairing code. The
+code expires after five minutes, is accepted once, and is never placed in a URL
+or written to request logs. The browser client must send the exact configured
+website \`Origin\`. The default is \`https://biotoolskit.github.io\`.
+
+For local website development, explicitly set the development origin:
+
+\`\`\`bat
+biotoolskit-runner serve --origin http://localhost:5173
+\`\`\`
+
+The server rejects other origins and Host values, restricts CORS methods and
+headers, limits pairing request bodies, rate-limits pairing attempts, and
+issues a random in-memory bearer token after successful pairing. The token is
+valid only while that runner process is alive. Restarting the runner requires
+pairing again. Use the website's explicit **Connect local runner** action to
+initiate the browser connection; do not probe localhost automatically when a
+page loads.
+
+Current endpoints:
+- \`GET /v1/health\` — basic service readiness and pairing state.
+- \`POST /v1/pair\` — exchange the terminal pairing code for a session token.
+- \`GET /v1/capabilities\` — authenticated API stage and enabled operations.
+
+**Important:** this milestone is connectivity-only. It does not accept files,
+prepare molecules, submit docking jobs, run shell commands, or expose arbitrary
+filesystem paths. Scientific job submission remains disabled until upload
+validation, per-job directories, resource quotas, cancellation, and cleanup are
+implemented and tested.
+
+Modern Chrome may prompt for Loopback Network Access when an HTTPS website
+connects to \`127.0.0.1\`. That browser permission is separate from BioToolsKit
+pairing. The website must initiate the connection from a user gesture and
+handle permission denial or unsupported browser APIs gracefully.

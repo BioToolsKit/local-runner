@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .api import DEFAULT_ALLOWED_ORIGIN, serve_local_api
 from .errors import ConfigurationError, RunnerError
 from .preparation import (
     check_chemistry_dependencies,
@@ -34,6 +35,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"BioToolsKit Local Runner {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    serve = subparsers.add_parser(
+        "serve",
+        help="Start the secure localhost API for the BioToolsKit website.",
+    )
+    serve.add_argument(
+        "--origin",
+        default=DEFAULT_ALLOWED_ORIGIN,
+        help=f"One exact allowed website origin (default: {DEFAULT_ALLOWED_ORIGIN}).",
+    )
+    serve.add_argument(
+        "--port",
+        type=int,
+        default=0,
+        help="Loopback port; 0 selects an available random port (default).",
+    )
 
     check = subparsers.add_parser("check", help="Check installed BioToolsKit tools.")
     _add_binary_option(check)
@@ -113,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "serve":
+            serve_local_api(allowed_origin=args.origin, port=args.port)
+            return 0
+
         if args.command == "install-vina":
             try:
                 result = install_vina(args.directory, force=args.force)
@@ -219,8 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     except RunnerError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    except OSError as exc:
-        print(f"ERROR: File-system operation failed: {exc}", file=sys.stderr)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 3
 
 

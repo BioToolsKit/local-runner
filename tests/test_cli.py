@@ -71,3 +71,21 @@ def test_prepare_receptor_parser_selection_arguments():
         "--parser", "prody",
     ])
     assert args.parser == "prody"
+
+
+def test_serve_cli_defaults_to_biotoolskit_origin_and_ephemeral_port():
+    args = build_parser().parse_args(["serve"])
+    assert args.command == "serve"
+    assert args.origin == "https://biotoolskit.github.io"
+    assert args.port == 0
+
+
+def test_serve_cli_accepts_explicit_development_origin():
+    args = build_parser().parse_args([
+        "serve",
+        "--origin", "http://localhost:5173",
+        "--port", "8765",
+    ])
+    assert args.command == "serve"
+    assert args.origin == "http://localhost:5173"
+    assert args.port == 8765
