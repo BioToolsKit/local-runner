@@ -252,4 +252,4 @@ def test_pairing_rejects_unpaired_unicode_surrogate_without_server_error(api_ser
     )
     assert status == 401
     assert payload["error"] == "invalid_pairing_code"
-\n
+
