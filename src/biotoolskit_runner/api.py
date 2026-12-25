@@ -262,9 +262,16 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 return
             self.server._pairing_attempts += 1
             expected_code = self.server._pairing_code
+            # Pairing codes are URL-safe ASCII tokens. JSON can represent an
+            # unpaired Unicode surrogate, so encode strictly as ASCII and
+            # treat any non-ASCII credential as a failed attempt.
+            try:
+                supplied_code = payload["code"].encode("ascii")
+            except UnicodeEncodeError:
+                supplied_code = b""
             if not expected_code or not hmac.compare_digest(
-                payload["code"].encode("utf-8"),
-                expected_code.encode("utf-8") if expected_code else b"",
+                supplied_code,
+                expected_code.encode("ascii") if expected_code else b"",
             ):
                 self._send_json(401, {"error": "invalid_pairing_code"})
                 return
