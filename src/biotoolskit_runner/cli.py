@@ -10,6 +10,12 @@ from pathlib import Path
 
 from . import __version__
 from .errors import RunnerError
+from .preparation import (
+    check_chemistry_dependencies,
+    prepare_ligand_from_sdf,
+    prepare_ligand_from_smiles,
+    prepare_receptor,
+)
 from .vina import DockingSettings, get_vina_version, resolve_vina_binary, run_vina
 
 
@@ -28,8 +34,39 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"BioToolsKit Local Runner {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    check = subparsers.add_parser("check", help="Check whether AutoDock Vina is installed and accessible.")
+    check = subparsers.add_parser("check", help="Check installed BioToolsKit tools.")
     _add_binary_option(check)
+    check.add_argument(
+        "--chemistry",
+        action="store_true",
+        help="Also check RDKit and both Meeko preparation commands.",
+    )
+
+    prepare_rec = subparsers.add_parser(
+        "prepare-receptor", help="Prepare a receptor PDB file into PDBQT with Meeko."
+    )
+    prepare_rec.add_argument("--input", required=True, type=Path, help="Receptor PDB file.")
+    prepare_rec.add_argument("--output", required=True, type=Path, help="Output receptor PDBQT file.")
+    prepare_rec.add_argument("--meeko-bin", help="Optional path to mk_prepare_receptor.py.")
+    prepare_rec.add_argument("--timeout", type=int, default=900)
+
+    prepare_lig = subparsers.add_parser(
+        "prepare-ligand", help="Prepare one SDF molecule or generate a ligand from SMILES."
+    )
+    ligand_source = prepare_lig.add_mutually_exclusive_group(required=True)
+    ligand_source.add_argument("--input", type=Path, help="Input SDF file containing exactly one molecule.")
+    ligand_source.add_argument("--smiles", help="SMILES string for a single ligand.")
+    prepare_lig.add_argument("--output", required=True, type=Path, help="Output ligand PDBQT file.")
+    prepare_lig.add_argument("--name", default="ligand", help="Name assigned to a SMILES-derived ligand.")
+    prepare_lig.add_argument("--meeko-bin", help="Optional path to mk_prepare_ligand.py.")
+    prepare_lig.add_argument("--timeout", type=int, default=600)
+    prepare_lig.add_argument("--seed", type=int, default=2026, help="Deterministic RDKit conformer seed.")
+    prepare_lig.add_argument("--max-iterations", type=int, default=500)
+    prepare_lig.add_argument(
+        "--no-optimize",
+        action="store_true",
+        help="Generate/retain 3D coordinates without MMFF94s/UFF minimization.",
+    )
 
     dock = subparsers.add_parser("dock", help="Run Vina using prepared receptor and ligand PDBQT files.")
     dock.add_argument("--receptor", required=True, type=Path, help="Prepared receptor PDBQT file.")
@@ -60,6 +97,47 @@ def main(argv: list[str] | None = None) -> int:
             print("BioToolsKit Local Runner: ready")
             print(f"Vina executable: {binary}")
             print(f"Vina version: {version}")
+            if args.chemistry:
+                chemistry = check_chemistry_dependencies()
+                print(f"RDKit version: {chemistry['rdkit']}")
+                print(f"Meeko version: {chemistry['meeko']}")
+                print("Meeko receptor and ligand commands: available")
+            return 0
+
+        if args.command == "prepare-receptor":
+            result = prepare_receptor(
+                args.input,
+                args.output,
+                meeko_binary=args.meeko_bin,
+                timeout_seconds=args.timeout,
+            )
+            print("Receptor preparation completed.")
+            print(f"PDBQT:    {result.output_file}")
+            print(f"Metadata: {result.metadata_file or 'not generated'}")
+            print(f"Report:   {result.report_file}")
+            print(f"Log:      {result.log_file}")
+            print(f"Meeko:    {result.meeko_version}")
+            return 0
+
+        if args.command == "prepare-ligand":
+            common = {
+                "meeko_binary": args.meeko_bin,
+                "timeout_seconds": args.timeout,
+                "optimize": not args.no_optimize,
+                "seed": args.seed,
+                "max_iterations": args.max_iterations,
+            }
+            if args.input:
+                result = prepare_ligand_from_sdf(args.input, args.output, **common)
+            else:
+                result = prepare_ligand_from_smiles(
+                    args.smiles, args.output, name=args.name, **common
+                )
+            print("Ligand preparation completed.")
+            print(f"PDBQT:  {result.output_file}")
+            print(f"Report: {result.report_file}")
+            print(f"Log:    {result.log_file}")
+            print(f"Meeko:  {result.meeko_version}")
             return 0
 
         settings = DockingSettings(
