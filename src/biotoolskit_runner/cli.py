@@ -23,7 +23,7 @@ from .vina_installer import install_vina
 def _add_binary_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--vina-bin",
-        help="Path to the Vina executable. Defaults to BIOTOOLSKIT_VINA_BIN or 'vina' on PATH.",
+        help="Path to Vina. Defaults to BIOTOOLSKIT_VINA_BIN, then PATH, then the managed Windows install.",
     )
 
 
