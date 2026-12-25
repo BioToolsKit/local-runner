@@ -1,0 +1,11 @@
+name: biotoolskit-runner
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - meeko=0.9.0
+  - rdkit
+  - scipy
+  - gemmi
+  - tqdm
+  - pip
