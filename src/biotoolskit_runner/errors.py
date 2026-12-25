@@ -19,3 +19,7 @@ class DockingExecutionError(RunnerError):
 
 class DockingTimeoutError(DockingExecutionError):
     """AutoDock Vina exceeded the configured time limit."""
+
+
+class PreparationExecutionError(RunnerError):
+    """Meeko or RDKit could not prepare a receptor or ligand."""
