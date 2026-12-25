@@ -1,11 +1,12 @@
 # BioToolsKit Local Runner
 
-A local execution engine for BioToolsKit scientific tools. The current release
-prepares molecular docking inputs with **Meeko + RDKit** and executes
-**AutoDock Vina** on the visitor's computer.
+A local execution engine for BioToolsKit scientific tools. It prepares
+molecular docking inputs with **Meeko + RDKit** and executes **AutoDock Vina**
+on the visitor's computer. It also includes an opt-in, connectivity-only
+localhost API.
 
-This is a local CLI prototype. It does not yet run a web API, connect to the
-BioToolsKit website, or include a desktop installer.
+The API does not yet accept scientific jobs or connect to the website UI.
+A desktop installer is not included.
 
 ## Current capabilities
 
@@ -302,11 +303,14 @@ or docking sites.
 
 ## Security boundary
 
-This release is a CLI only. It does not start a network service, accept web
-requests, or execute commands received from a website. A local API will be
-added only after origin checks, browser local-network permission handling,
-pairing, job isolation, file restrictions and resource limits are implemented
-and tested.
+The opt-in Local API binds only to 127.0.0.1 and currently exposes health,
+pairing and capability discovery. Exact Origin and Host checks, one-time
+pairing, a process-scoped bearer token, request-size limits and pairing
+rate-limits are implemented. It does not accept scientific jobs, arbitrary
+commands, executable paths, or arbitrary filesystem paths.
+
+Job submission will remain disabled until file validation, per-job isolation,
+resource limits, cancellation and cleanup are implemented and tested.
 
 ## Development status
 
@@ -318,7 +322,8 @@ and tested.
 - [x] Core and chemistry CI tests
 - [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
 - [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
-- [ ] Local job API
+- [x] Local API connection and pairing bootstrap (connectivity only)
+- [ ] Local job API and isolated job lifecycle
 - [ ] Website pairing and connection UI
 - [x] Windows setup script (CLI bootstrap; not a packaged desktop installer)
 - [ ] Windows desktop installer
