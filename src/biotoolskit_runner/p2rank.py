@@ -12,7 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -244,7 +244,15 @@ def install_p2rank(
             safe_members: list[tarfile.TarInfo] = []
             for member in members:
                 relative = PurePosixPath(member.name)
-                if relative.is_absolute() or not relative.parts or any(part in {"..", ""} for part in relative.parts):
+                windows_relative = PureWindowsPath(member.name)
+                if (
+                    relative.is_absolute()
+                    or windows_relative.is_absolute()
+                    or windows_relative.drive
+                    or "\\" in member.name
+                    or not relative.parts
+                    or any(part in {"..", ""} for part in relative.parts)
+                ):
                     raise ValueError("P2Rank archive contains an unsafe path.")
                 if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
                     raise ValueError("P2Rank archive contains an unsupported link or special file.")
