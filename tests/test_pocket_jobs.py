@@ -9,6 +9,7 @@ import pytest
 
 from biotoolskit_runner.pocket_jobs import (
     PocketArtifactNotFoundError,
+    PocketBusyError,
     PocketConflictError,
     PocketJobManager,
 )
@@ -196,7 +197,7 @@ def test_active_p2rank_job_cannot_be_deleted_or_submitted_twice(tmp_path: Path):
     ):
         first = manager.submit(PDB_TEXT.encode(), input_format="pdb")
         assert entered.wait(1)
-        with pytest.raises(Exception):
+        with pytest.raises(PocketBusyError):
             manager.submit(PDB_TEXT.encode(), input_format="pdb")
         with pytest.raises(PocketConflictError):
             manager.cleanup(first["pocket_prediction_id"])
