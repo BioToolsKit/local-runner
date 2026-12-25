@@ -127,7 +127,7 @@ def _validate_settings(settings: DockingSettings) -> None:
 
 
 def resolve_vina_binary(binary: str | Path | None = None) -> str:
-    """Resolve a Vina executable from an explicit path or PATH."""
+    """Resolve Vina from an explicit path, environment, PATH, or managed Windows install."""
     candidate = str(binary).strip() if binary is not None else ""
     if not candidate:
         candidate = os.environ.get("BIOTOOLSKIT_VINA_BIN", "").strip()
