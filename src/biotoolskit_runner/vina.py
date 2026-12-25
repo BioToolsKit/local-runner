@@ -247,7 +247,6 @@ def run_vina(
         "--cpu", str(settings.cpu), "--exhaustiveness", str(settings.exhaustiveness),
         "--num_modes", str(settings.num_modes), "--energy_range", str(settings.energy_range),
         "--min_rmsd", str(settings.min_rmsd), "--out", str(output_file),
-        "--log", str(vina_log),
     ]
     if settings.seed is not None:
         command.extend(["--seed", str(settings.seed)])
@@ -269,6 +268,11 @@ def run_vina(
         except subprocess.TimeoutExpired as exc:
             stdout = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            vina_log.write_text(
+                "AutoDock Vina output (captured by BioToolsKit)\n"
+                f"\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
+                encoding="utf-8",
+            )
             runner_log.write_text(
                 f"Vina timed out after {timeout_seconds} seconds.\n\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
                 encoding="utf-8",
@@ -282,6 +286,13 @@ def run_vina(
         stdout = completed.stdout or ""
         stderr = completed.stderr or ""
         return_code = completed.returncode
+        # AutoDock Vina 1.2.7 does not implement a --log option. Capture its
+        # standard streams and let BioToolsKit write a stable vina.log file.
+        vina_log.write_text(
+            "AutoDock Vina output (captured by BioToolsKit)\n"
+            f"\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
+            encoding="utf-8",
+        )
         runner_log.write_text(
             f"COMMAND: {command!r}\n\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
             encoding="utf-8",
