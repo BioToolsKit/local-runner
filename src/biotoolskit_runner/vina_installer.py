@@ -104,7 +104,7 @@ def _validate_windows_x64_pe(payload: bytes) -> None:
     pe_offset = int.from_bytes(payload[0x3C:0x40], byteorder="little")
     if pe_offset < 0x40 or pe_offset + 6 > len(payload):
         raise ValueError("The downloaded Windows executable has an invalid PE header offset.")
-    if payload[pe_offset:pe_offset + 4] != b"PE\\x00\\x00":
+    if payload[pe_offset:pe_offset + 4] != b"PE\x00\x00":
         raise ValueError("The downloaded file is not a valid Windows PE executable.")
     machine = int.from_bytes(payload[pe_offset + 4:pe_offset + 6], byteorder="little")
     if machine != 0x8664:
