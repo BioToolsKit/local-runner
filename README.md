@@ -58,6 +58,70 @@ micromamba activate biotoolskit-runner
 python -m pip install -e ".[test]"
 ```
 
+### Windows Command Prompt (CMD)
+
+If you are using **Command Prompt** (the prompt looks like `C:\\Users\\...`),
+use this section instead of the PowerShell commands above. Run each command on
+its own line.
+
+First, enter the cloned repository and check which CPython versions are
+registered with the Windows Python Launcher:
+
+```bat
+cd /d C:\\Users\\%USERNAME%\\local-runner
+py -0p
+```
+
+Choose an installed 64-bit Python 3.11 interpreter. If it is listed, create
+and activate the virtual environment:
+
+```bat
+py -3.11 -m venv .venv
+call .venv\\Scripts\\activate.bat
+python --version
+where python
+```
+
+The first path returned by `where python` should be
+`...\\local-runner\\.venv\\Scripts\\python.exe`. It must report Python
+3.11.x; do not use the Python bundled with UCSF Chimera or another application.
+
+Then install the runner and chemistry dependencies:
+
+```bat
+python -m pip install --upgrade pip
+python -m pip install -e ".[chemistry,test]"
+```
+
+If `py -0p` does not list Python 3.11, install a 64-bit CPython 3.11
+distribution with the Windows Python Launcher, open a new Command Prompt,
+and repeat the steps. Do not use the `python` command before activating the
+virtual environment if it resolves to an application's bundled Python.
+
+Check whether Vina is available:
+
+```bat
+where vina
+```
+
+If it is not on PATH, set the full path to the actual Vina executable
+(replace the example path with the location where you installed it):
+
+```bat
+set "BIOTOOLSKIT_VINA_BIN=C:\\Tools\\AutoDock-Vina\\vina.exe"
+```
+
+Finally, run:
+
+```bat
+biotoolskit-runner check --chemistry
+python -m pytest
+```
+
+In CMD, use `call .venv\\Scripts\\activate.bat` and `set "NAME=value"`.
+The PowerShell forms `.`\`venv\\Scripts\\Activate.ps1` and
+`$env:NAME = "value"` do not work in CMD.
+
 ### Alternative: pip
 
 ```bash
