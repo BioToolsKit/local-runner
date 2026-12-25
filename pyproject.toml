@@ -43,3 +43,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+  "integration: opt-in tests requiring network access and external scientific executables",
+]
