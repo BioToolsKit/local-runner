@@ -321,7 +321,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self._validate_host_and_origin():
             return
-        if self.path == "/v1/health":
+        path = urlsplit(self.path).path
+        if path == "/v1/health":
             with self.server._state_lock:
                 paired = self.server._auth_token is not None
             self._send_json(200, {
@@ -330,20 +331,52 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "runner_version": __version__,
                 "status": "ready",
                 "paired": paired,
-                "job_submission_enabled": False,
+                "job_submission_enabled": True,
             })
             return
-        if self.path == "/v1/capabilities":
+        if path == "/v1/capabilities":
             if not self._authorized():
                 return
             self._send_json(200, {
                 "api_version": 1,
                 "runner_version": __version__,
-                "stage": "connectivity_only",
-                "operations": ["health", "pair", "capabilities"],
-                "job_submission_enabled": False,
-                "message": "Scientific job submission is not enabled in this API milestone.",
+                "stage": "job_execution_v1",
+                "operations": [
+                    "health", "pair", "capabilities", "submit_docking",
+                    "job_status", "cancel_job", "download_artifact",
+                ],
+                "job_submission_enabled": True,
+                "message": "Local PDBQT docking jobs are enabled.",
             })
+            return
+
+        status_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})", path)
+        if status_match:
+            if not self._authorized():
+                return
+            try:
+                self._send_json(200, self.server.job_manager.get(status_match.group(1)))
+            except JobNotFoundError as exc:
+                self._send_json(404, {"error": "job_not_found", "message": str(exc)})
+            return
+
+        file_match = re.fullmatch(
+            r"/v1/jobs/([0-9a-f]{32})/files/([A-Za-z0-9._-]+)", path
+        )
+        if file_match:
+            if not self._authorized():
+                return
+            try:
+                artifact_path, filename = self.server.job_manager.artifact(
+                    file_match.group(1), file_match.group(2)
+                )
+                self._send_file(artifact_path, filename)
+            except JobNotFoundError as exc:
+                self._send_json(404, {"error": "job_not_found", "message": str(exc)})
+            except JobArtifactNotFoundError as exc:
+                self._send_json(404, {"error": "artifact_not_found", "message": str(exc)})
+            except JobConflictError as exc:
+                self._send_json(409, {"error": "job_not_completed", "message": str(exc)})
             return
         self._send_json(404, {"error": "not_found"})
 
