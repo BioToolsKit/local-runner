@@ -27,3 +27,7 @@ class PreparationExecutionError(RunnerError):
 
 class PreparationTimeoutError(PreparationExecutionError):
     """Meeko exceeded the configured preparation time limit."""
+
+
+class DockingCancelledError(DockingExecutionError):
+    """AutoDock Vina was terminated after a local cancellation request."""
