@@ -204,3 +204,39 @@ def test_pair_endpoint_rejects_extra_json_fields(api_server):
     )
     assert status == 400
     assert payload["error"] == "body_must_contain_only_code"
+
+
+def test_pairing_rejects_non_ascii_code_without_server_error(api_server):
+    status, payload, _ = request(
+        api_server,
+        "POST",
+        "/v1/pair",
+        body={"code": "wrong-密碼-code-which-is-not-valid"},
+    )
+    assert status == 401
+    assert payload["error"] == "invalid_pairing_code"
+
+
+def test_capabilities_reject_non_ascii_bearer_token(api_server):
+    status, payload, _ = request(
+        api_server,
+        "GET",
+        "/v1/capabilities",
+        headers={"Authorization": "Bearer 不正确"},
+    )
+    assert status == 401
+    assert payload["error"] == "pairing_required"
+
+
+def test_pair_endpoint_limits_json_body_size(api_server):
+    status, payload, _ = request(
+        api_server,
+        "POST",
+        "/v1/pair",
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": str(16 * 1024 + 1),
+        },
+    )
+    assert status == 413
+    assert payload["error"] == "request_body_too_large"
