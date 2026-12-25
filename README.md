@@ -91,8 +91,8 @@ The Python packages installed above do **not** include the standalone Vina comma
 Create a stable folder and copy the downloaded file from Downloads, renaming it to `vina.exe`:
 
 ```bat
-mkdir C:\Tools\AutoDock-Vina
-copy "%USERPROFILE%\Downloads\vina_1.2.7_win.exe" "C:\Tools\AutoDock-Vina\vina.exe"
+mkdir %USERPROFILE%\Tools\AutoDock-Vina
+copy "%USERPROFILE%\Downloads\vina_1.2.7_win.exe" "%USERPROFILE%\Tools\AutoDock-Vina\vina.exe"
 ```
 
 If your browser saved the file somewhere else, change the source path in the `copy` command. Do not use a placeholder path.
@@ -100,9 +100,9 @@ If your browser saved the file somewhere else, change the source path in the `co
 #### 4. Verify Vina and tell the runner where it is
 
 ```bat
-"C:\Tools\AutoDock-Vina\vina.exe" --version
-"C:\Tools\AutoDock-Vina\vina.exe" --help
-set "BIOTOOLSKIT_VINA_BIN=C:\Tools\AutoDock-Vina\vina.exe"
+"%USERPROFILE%\Tools\AutoDock-Vina\vina.exe" --version
+"%USERPROFILE%\Tools\AutoDock-Vina\vina.exe" --help
+set "BIOTOOLSKIT_VINA_BIN=%USERPROFILE%\Tools\AutoDock-Vina\vina.exe"
 biotoolskit-runner check --chemistry
 ```
 
@@ -135,7 +135,7 @@ Set its path when it is not on PATH:
 
 **Windows PowerShell**
 ```powershell
-$env:BIOTOOLSKIT_VINA_BIN = "C:\Tools\AutoDock-Vina\vina.exe"
+$env:BIOTOOLSKIT_VINA_BIN = "%USERPROFILE%\Tools\AutoDock-Vina\vina.exe"
 ```
 
 **Linux/macOS**
