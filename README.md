@@ -440,6 +440,7 @@ executable paths, or arbitrary filesystem paths.
 - [x] Ligand SDF preparation with RDKit + Meeko
 - [x] SMILES-to-3D ligand generation with RDKit + Meeko
 - [x] Reports and logs for preparation and docking
+- [x] Dock 0.6 development: authenticated non-destructive protein/ligand structure inspection API
 - [x] Core and chemistry CI tests
 - [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
 - [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
@@ -495,11 +496,37 @@ Current endpoints:
 - GET /v1/health — service readiness and pairing state.
 - POST /v1/pair — exchange the terminal pairing code for a session token.
 - GET /v1/capabilities — authenticated API stage and enabled operations.
+- POST /v1/structures/inspect — non-destructive local inspection of receptor PDB/mmCIF or ligand SDF/SMILES input; returns an inventory and warnings without changing the structure.
 - POST /v1/jobs — submit a local docking job using base64-encoded PDBQT file contents and validated settings.
 - GET /v1/jobs/{job_id} — retrieve job state, affinity rows and available artifact names.
 - POST /v1/jobs/{job_id}/cancel — cancel a queued or running job and terminate its Vina process.
 - GET /v1/jobs/{job_id}/files/{filename} — download an allowlisted artifact after the job reaches a terminal state.
 - POST /v1/jobs/{job_id}/cleanup — delete a completed, failed or cancelled job folder.
+
+### Dock 0.6 development: non-destructive structure inspection
+
+The first Dock 0.6 development slice adds an authenticated
+POST /v1/structures/inspect endpoint. It accepts base64-encoded receptor
+PDB/mmCIF files or ligand SDF files, and plain ligand SMILES. Inspection runs
+only in the paired local Dock process; structure contents are not sent to a
+remote service.
+
+Protein inventory reports coordinate models, chains, polymer residues, atom
+and hydrogen counts, alternate locations, partial occupancies, waters, common
+single-atom ions, non-polymer compounds, modified polymer residues, and
+possible sequence gaps when a reference sequence is available. Ligand
+inspection reports molecular formula, atom/bond counts, formal charge,
+fragments, stereocentres and whether a 3D conformer exists.
+
+Inspection is read-only. It does not add/delete atoms, choose chains,
+remove waters or cofactors, repair missing heavy atoms or loops, assign
+protonation states, or generate PDBQT. Those remain later Dock 0.6 stages.
+Missing-heavy-atom assessment and charge/atom-type QC are reported as
+not-yet-assessed rather than guessed. The inspection input limit is 12 MiB.
+
+This is development-branch functionality, not a claim that the Dock 0.6
+preparation milestone is complete or that the stable Dock package version has
+changed from 0.5.2.
 
 ### Job input contract and limits
 
