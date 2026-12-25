@@ -191,7 +191,7 @@ class LocalRunnerHTTPServer(ThreadingHTTPServer):
 class _RequestHandler(BaseHTTPRequestHandler):
     server: LocalRunnerHTTPServer
     protocol_version = "HTTP/1.1"
-    server_version = "BioToolsKitLocalRunner"
+    server_version = "BioToolsKitDock"
     sys_version = ""
 
     def log_message(self, format: str, *args: object) -> None:
@@ -348,7 +348,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             with self.server._state_lock:
                 paired = self.server._auth_token is not None
             self._send_json(200, {
-                "service": "BioToolsKit Local Runner",
+                "service": "BioToolsKit Dock",
                 "api_version": 1,
                 "runner_version": __version__,
                 "status": "ready",
@@ -546,7 +546,7 @@ def serve_local_api(
 ) -> None:
     """Run the local API until interrupted by the user."""
     server = create_local_server(allowed_origin=allowed_origin, port=port)
-    print("BioToolsKit Local Runner API")
+    print("BioToolsKit Dock API")
     print(f"Listening: http://127.0.0.1:{server.server_port}")
     print(f"Allowed website origin: {server.allowed_origin}")
     print(f"One-time pairing code (valid for {PAIRING_TTL_SECONDS // 60} minutes):")
@@ -555,6 +555,6 @@ def serve_local_api(
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
-        print("\nStopping BioToolsKit Local Runner API.")
+        print("\nStopping BioToolsKit Dock API.")
     finally:
         server.server_close()
