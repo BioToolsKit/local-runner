@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .errors import RunnerError
+from .errors import ConfigurationError, RunnerError
 from .preparation import (
     check_chemistry_dependencies,
     prepare_ligand_from_sdf,
@@ -17,6 +17,7 @@ from .preparation import (
     prepare_receptor,
 )
 from .vina import DockingSettings, get_vina_version, resolve_vina_binary, run_vina
+from .vina_installer import install_vina
 
 
 def _add_binary_option(parser: argparse.ArgumentParser) -> None:
@@ -40,6 +41,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--chemistry",
         action="store_true",
         help="Also check RDKit and both Meeko preparation commands.",
+    )
+
+    install = subparsers.add_parser(
+        "install-vina",
+        help="Download and install the pinned AutoDock Vina binary for this Windows user.",
+    )
+    install.add_argument(
+        "--directory",
+        type=Path,
+        help="Optional install directory. Defaults to the per-user BioToolsKit tools folder.",
+    )
+    install.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download and replace the managed Vina executable.",
     )
 
     prepare_rec = subparsers.add_parser(
@@ -91,6 +107,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "install-vina":
+            try:
+                result = install_vina(args.directory, force=args.force)
+            except (OSError, ValueError) as exc:
+                raise ConfigurationError(str(exc)) from exc
+            action = "Downloaded and installed" if result.downloaded else "Already installed"
+            print(f"{action}: AutoDock Vina {result.version}")
+            print(f"Executable: {result.executable}")
+            print(f"SHA-256: {result.sha256}")
+            print(
+                "Note: GitHub does not currently publish a SHA-256 release digest "
+                "for this asset; HTTPS, release metadata, file size, PE signature, "
+                "and the executable version were checked."
+            )
+            return 0
+
         if args.command == "check":
             binary = resolve_vina_binary(args.vina_bin)
             version = get_vina_version(binary)
