@@ -574,3 +574,61 @@ def test_receptor_preparation_api_job_download_and_cleanup(api_server):
     )
     assert status == 200
     assert cleaned == {"preparation_id": preparation_id, "deleted": True}
+
+
+def test_ligand_sdf_preparation_api_returns_prepared_pdbqt_and_report(api_server):
+    token = _pair_token(api_server)
+    headers = {"Authorization": f"Bearer {token}"}
+    sdf_bytes = (
+        b"ethanol test sdf\n  RDKit\n\n"
+        b"  0  0  0  0  0  0            999 V2000\n"
+        b"M  END\n$$$$\n"
+    )
+
+    def fake_prepare_ligand(input_file, output_file, **kwargs):
+        output = Path(output_file)
+        output.write_text("ATOM ligand\nEND\n", encoding="utf-8")
+        normalized = output.with_name(output.stem + ".normalized.sdf")
+        report = output.with_suffix(".prepare.json")
+        log = output.with_suffix(".prepare.log")
+        normalized.write_text("normalized SDF", encoding="utf-8")
+        report.write_text('{"status":"completed"}', encoding="utf-8")
+        log.write_text("mock ligand log", encoding="utf-8")
+        return SimpleNamespace(
+            structure_type="ligand",
+            input_file=str(input_file),
+            output_file=str(output),
+            log_file=str(log),
+            report_file=str(report),
+            metadata_file=None,
+            meeko_version="0.9.0",
+            preparation_mode=None,
+        )
+
+    body = {
+        "structure_type": "ligand",
+        "input_format": "sdf",
+        "file_base64": base64.b64encode(sdf_bytes).decode("ascii"),
+        "seed": 2026,
+        "optimize": True,
+    }
+    with patch("biotoolskit_runner.preparation_jobs.prepare_ligand_from_sdf", side_effect=fake_prepare_ligand):
+        status, payload, _ = request(
+            api_server, "POST", "/v1/preparations", body=body, headers=headers
+        )
+        assert status == 202
+        preparation_id = payload["preparation"]["preparation_id"]
+
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            status, completed, _ = request(
+                api_server, "GET", f"/v1/preparations/{preparation_id}", headers=headers
+            )
+            assert status == 200
+            if completed["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.02)
+
+    assert completed["status"] == "completed"
+    assert completed["result"]["output_file"] == "prepared_ligand.pdbqt"
+    assert "prepared_ligand.normalized.sdf" in completed["files"]
