@@ -19,7 +19,7 @@ from typing import Any
 
 from .errors import (
     ConfigurationError,
-    DockingExecutionError,
+    PreparationExecutionError,
     InputValidationError,
 )
 
@@ -100,6 +100,7 @@ def resolve_meeko_binary(
 
 def check_chemistry_dependencies() -> dict[str, str]:
     """Return versions and validate RDKit and Meeko command-line tools."""
+    _import_rdkit()
     import rdkit
 
     meeko_version = _get_meeko_version()
@@ -170,7 +171,7 @@ def _run_meeko(
             f"STDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
             encoding="utf-8",
         )
-        raise DockingExecutionError(
+        raise PreparationExecutionError(
             f"{operation} exceeded the {timeout_seconds}-second time limit. See {log_file}."
         ) from exc
     except OSError as exc:
@@ -187,7 +188,7 @@ def _run_meeko(
     )
     if completed.returncode != 0:
         details = (stderr.strip() or stdout.strip() or "No diagnostic text was returned.")
-        raise DockingExecutionError(
+        raise PreparationExecutionError(
             f"{operation} failed with exit code {completed.returncode}: {details[-1600:]}. "
             f"See {log_file}."
         )
@@ -196,13 +197,13 @@ def _run_meeko(
 
 def _validate_created_pdbqt(path: Path, label: str) -> None:
     if not path.exists() or not path.is_file() or path.stat().st_size == 0:
-        raise DockingExecutionError(
+        raise PreparationExecutionError(
             f"Meeko reported success but did not create a non-empty {label} PDBQT file: {path}"
         )
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         has_atoms = any(line.startswith(("ATOM  ", "HETATM")) for line in handle)
     if not has_atoms:
-        raise DockingExecutionError(
+        raise PreparationExecutionError(
             f"The generated {label} PDBQT file contains no ATOM/HETATM records: {path}"
         )
 
@@ -259,7 +260,7 @@ def prepare_receptor(
     _run_meeko(command, log_file, timeout_seconds, "Meeko receptor preparation")
     _validate_created_pdbqt(output, "receptor")
     if not metadata_file.exists() or metadata_file.stat().st_size == 0:
-        raise DockingExecutionError(
+        raise PreparationExecutionError(
             "Meeko produced receptor PDBQT but its parameterization JSON is missing. "
             f"Review {log_file}."
         )
@@ -344,13 +345,13 @@ def _ensure_3d_explicit_hydrogens(
 def _write_normalized_sdf(molecule: Any, chem: Any, output_file: Path) -> None:
     writer = chem.SDWriter(str(output_file))
     if writer is None:
-        raise DockingExecutionError(f"Could not create normalized SDF file: {output_file}")
+        raise PreparationExecutionError(f"Could not create normalized SDF file: {output_file}")
     try:
         writer.write(molecule)
     finally:
         writer.close()
     if not output_file.exists() or output_file.stat().st_size == 0:
-        raise DockingExecutionError(f"RDKit did not write a non-empty SDF file: {output_file}")
+        raise PreparationExecutionError(f"RDKit did not write a non-empty SDF file: {output_file}")
 
 
 def _prepare_ligand_molecule(
@@ -440,7 +441,7 @@ def prepare_ligand_from_smiles(
         molecule, name=name.strip(), seed=seed,
         optimize=optimize, max_iterations=max_iterations,
     )
-    normalized_sdf = output.with_name(output.stem + ".generated.sdf")
+    normalized_sdf = output.with_name(output.stem + ".normalized.sdf")
     _write_normalized_sdf(molecule, chem, normalized_sdf)
     return _run_ligand_meeko(
         molecule, normalized_sdf, output, chem, meeko_binary, timeout_seconds,
@@ -468,7 +469,8 @@ def _run_ligand_meeko(
     meeko_binary_path = resolve_meeko_binary("ligand", meeko_binary)
     meeko_version = _get_meeko_version()
     normalized_sdf = output.with_name(output.stem + ".normalized.sdf")
-    _write_normalized_sdf(molecule, chem, normalized_sdf)
+    if source.resolve() != normalized_sdf.resolve():
+        _write_normalized_sdf(molecule, chem, normalized_sdf)
     log_file = output.with_suffix(".prepare.log")
     report_file = output.with_suffix(".prepare.json")
     command = [
