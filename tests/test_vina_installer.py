@@ -27,6 +27,15 @@ class FakeResponse:
         return self.payload if limit < 0 else self.payload[:limit]
 
 
+def valid_pe_bytes() -> bytes:
+    data = bytearray(1024)
+    data[:2] = bytes.fromhex("4d5a")
+    data[0x3C:0x40] = (0x80).to_bytes(4, byteorder="little")
+    data[0x80:0x84] = bytes.fromhex("50450000")
+    data[0x84:0x86] = (0x8664).to_bytes(2, byteorder="little")
+    return bytes(data)
+
+
 def release_payload(asset_bytes: bytes) -> bytes:
     asset = {
         "name": vina_installer.EXPECTED_ASSET_NAME,
@@ -56,7 +65,7 @@ def mock_windows(monkeypatch, tmp_path: Path):
 
 def test_installs_official_vina_release_and_checks_version(monkeypatch, tmp_path: Path):
     mock_windows(monkeypatch, tmp_path)
-    binary_bytes = b"MZ" + b"\x00" * 1022
+    binary_bytes = valid_pe_bytes()
     api_response = FakeResponse(
         release_payload(binary_bytes), vina_installer.RELEASE_API_URL
     )
@@ -81,12 +90,23 @@ def test_installs_official_vina_release_and_checks_version(monkeypatch, tmp_path
     assert result.sha256 == hashlib.sha256(binary_bytes).hexdigest()
 
 
+def test_rejects_non_x64_pe_download():
+    data = bytearray(valid_pe_bytes())
+    data[0x84:0x86] = (0x014C).to_bytes(2, byteorder="little")
+    try:
+        vina_installer._validate_windows_x64_pe(bytes(data))
+    except ValueError as exc:
+        assert "AMD64 is required" in str(exc)
+    else:
+        raise AssertionError("Expected x86 PE rejection")
+
+
 def test_existing_valid_vina_is_not_downloaded_again(monkeypatch, tmp_path: Path):
     mock_windows(monkeypatch, tmp_path)
     install_dir = tmp_path / "managed-vina"
     install_dir.mkdir()
     executable = install_dir / "vina.exe"
-    executable.write_bytes(b"MZ" + b"existing binary")
+    executable.write_bytes(valid_pe_bytes())
     monkeypatch.setattr(vina_installer.subprocess, "run", fake_version_run)
 
     def unexpected_download(*args, **kwargs):
