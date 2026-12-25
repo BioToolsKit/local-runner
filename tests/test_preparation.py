@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+rdkit = pytest.importorskip("rdkit")
+from rdkit import Chem
+from rdkit.Chem import AllChem
+
+from biotoolskit_runner.errors import InputValidationError
+from biotoolskit_runner.preparation import (
+    prepare_ligand_from_sdf,
+    prepare_ligand_from_smiles,
+    prepare_receptor,
+)
+
+
+def fake_meeko_script(path: Path) -> Path:
+    path.write_text("# placeholder; subprocess is mocked in these tests\n", encoding="utf-8")
+    return path
+
+
+def write_meeko_output(command: list[str]) -> None:
+    if "--write_pdbqt" in command:
+        pdbqt = Path(command[command.index("--write_pdbqt") + 1])
+        metadata = Path(command[command.index("--write_json") + 1])
+        metadata.write_text(json.dumps({"test": True}), encoding="utf-8")
+    else:
+        pdbqt = Path(command[command.index("-o") + 1])
+    pdbqt.write_text(
+        "ATOM      1  C   LIG A   1       1.000   2.000   3.000  1.00  0.00     0.000 C\nEND\n",
+        encoding="utf-8",
+    )
+
+
+def successful_meeko(command, **kwargs):
+    write_meeko_output(command)
+    return subprocess.CompletedProcess(command, 0, "Meeko preparation complete\n", "")
+
+
+def test_prepare_receptor_pdb_creates_pdbqt_json_and_report(tmp_path: Path):
+    receptor = tmp_path / "receptor.pdb"
+    receptor.write_text(
+        "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\nEND\n",
+        encoding="utf-8",
+    )
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_receptor.py")
+    output = tmp_path / "out" / "receptor.pdbqt"
+
+    with patch("biotoolskit_runner.preparation.subprocess.run", side_effect=successful_meeko) as mocked:
+        result = prepare_receptor(receptor, output, meeko_binary=meeko)
+
+    assert Path(result.output_file).is_file()
+    assert Path(result.metadata_file).is_file()
+    assert Path(result.report_file).is_file()
+    assert Path(result.log_file).is_file()
+    report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
+    assert report["status"] == "completed"
+    assert report["input_format"] == "PDB"
+    command = mocked.call_args.args[0]
+    assert "--read_pdb" in command
+    assert "--write_pdbqt" in command
+    assert mocked.call_args.kwargs["shell"] is False
+
+
+def test_prepare_smiles_generates_3d_explicit_hydrogen_sdf_then_pdbqt(tmp_path: Path):
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_ligand.py")
+    output = tmp_path / "ethanol.pdbqt"
+
+    with patch("biotoolskit_runner.preparation.subprocess.run", side_effect=successful_meeko) as mocked:
+        result = prepare_ligand_from_smiles(
+            "CCO", output, name="ethanol", meeko_binary=meeko, seed=77
+        )
+
+    assert Path(result.output_file).is_file()
+    assert Path(result.report_file).is_file()
+    report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
+    assert report["input_format"] == "SMILES"
+    assert report["original_smiles"] == "CCO"
+    assert report["generated_3d_coordinates"] is True
+    assert report["explicit_hydrogens"] is True
+    assert report["conformer_seed"] == 77
+
+    normalized = output.with_name(output.stem + ".normalized.sdf")
+    molecule = next(iter(Chem.SDMolSupplier(str(normalized), removeHs=False)))
+    assert molecule is not None
+    assert molecule.GetNumConformers() == 1
+    assert molecule.GetConformer().Is3D()
+    assert any(atom.GetAtomicNum() == 1 for atom in molecule.GetAtoms())
+    command = mocked.call_args.args[0]
+    assert Path(command[command.index("-i") + 1]).is_file()
+    assert command[command.index("-o") + 1] == str(output.resolve())
+    assert mocked.call_args.kwargs["shell"] is False
+
+
+def test_prepare_2d_sdf_generates_3d_coordinates(tmp_path: Path):
+    molecule = Chem.MolFromSmiles("CCO")
+    assert molecule is not None
+    AllChem.Compute2DCoords(molecule)
+    source = tmp_path / "ethanol_2d.sdf"
+    writer = Chem.SDWriter(str(source))
+    writer.write(molecule)
+    writer.close()
+
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_ligand.py")
+    output = tmp_path / "prepared.pdbqt"
+    with patch("biotoolskit_runner.preparation.subprocess.run", side_effect=successful_meeko):
+        result = prepare_ligand_from_sdf(source, output, meeko_binary=meeko)
+
+    report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
+    assert report["input_format"] == "SDF"
+    assert report["generated_3d_coordinates"] is True
+    normalized = output.with_name(output.stem + ".normalized.sdf")
+    prepared = next(iter(Chem.SDMolSupplier(str(normalized), removeHs=False)))
+    assert prepared is not None
+    assert prepared.GetConformer().Is3D()
+    assert any(atom.GetAtomicNum() == 1 for atom in prepared.GetAtoms())
+
+
+def test_invalid_smiles_is_rejected_before_meeko(tmp_path: Path):
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_ligand.py")
+    with patch("biotoolskit_runner.preparation.subprocess.run") as mocked:
+        with pytest.raises(InputValidationError, match="could not parse"):
+            prepare_ligand_from_smiles(
+                "C1(", tmp_path / "invalid.pdbqt", meeko_binary=meeko
+            )
+    mocked.assert_not_called()
+
+
+def test_multiple_molecule_sdf_is_rejected(tmp_path: Path):
+    source = tmp_path / "multiple.sdf"
+    writer = Chem.SDWriter(str(source))
+    writer.write(Chem.MolFromSmiles("CCO"))
+    writer.write(Chem.MolFromSmiles("CC"))
+    writer.close()
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_ligand.py")
+
+    with pytest.raises(InputValidationError, match="exactly one molecule"):
+        prepare_ligand_from_sdf(source, tmp_path / "multiple.pdbqt", meeko_binary=meeko)
