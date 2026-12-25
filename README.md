@@ -60,67 +60,61 @@ python -m pip install -e ".[test]"
 
 ### Windows Command Prompt (CMD)
 
-If you are using **Command Prompt** (the prompt looks like \`C:\Users\...\`),
-use this section instead of the PowerShell commands above. Run each command on
-its own line.
+If you are using **Command Prompt** (the prompt looks like `C:\Users\...>`), use this section. Run each command on its own line.
 
-First, enter the cloned repository and check which CPython versions are
-registered with the Windows Python Launcher:
+#### 1. Enter the repository and create the Python environment
 
-\`\`\`bat
+```bat
 cd /d C:\Users\%USERNAME%\local-runner
 py -0p
-\`\`\`
-
-Choose an installed 64-bit Python 3.11 interpreter. If it is listed, create
-and activate the virtual environment:
-
-\`\`\`bat
 py -3.11 -m venv .venv
 call .venv\Scripts\activate.bat
 python --version
 where python
-\`\`\`
+```
 
-The first path returned by \`where python\` should be
-\`...\local-runner\.venv\Scripts\python.exe\`. It must report Python
-3.11.x; do not use the Python bundled with UCSF Chimera or another application.
+Use a registered 64-bit CPython 3.11 installation. `python --version` should report Python 3.11.x, and the first path from `where python` should point to `.venv\Scripts\python.exe`. Do not use the Python bundled with UCSF Chimera or another application.
 
-Then install the runner and chemistry dependencies:
+If `py -0p` does not list Python 3.11, install 64-bit CPython 3.11 with the Windows Python Launcher, open a new Command Prompt, and repeat these steps.
 
-\`\`\`bat
+#### 2. Install BioToolsKit Local Runner and chemistry dependencies
+
+```bat
 python -m pip install --upgrade pip
 python -m pip install -e ".[chemistry,test]"
-\`\`\`
+```
 
-If \`py -0p\` does not list Python 3.11, install a 64-bit CPython 3.11
-distribution with the Windows Python Launcher, open a new Command Prompt,
-and repeat the steps. Do not use the \`python\` command before activating the
-virtual environment if it resolves to an application's bundled Python.
+#### 3. Download the standalone AutoDock Vina executable
 
-Check whether Vina is available:
+The Python packages installed above do **not** include the standalone Vina command-line executable. Download it separately from the official [AutoDock Vina v1.2.7 release](https://github.com/ccsb-scripps/AutoDock-Vina/releases/tag/v1.2.7). In the release's **Assets** list, select `vina_1.2.7_win.exe` for Windows.
 
-\`\`\`bat
-where vina
-\`\`\`
+Create a stable folder and copy the downloaded file from Downloads, renaming it to `vina.exe`:
 
-If it is not on PATH, set the full path to the actual Vina executable
-(replace the example path with the location where you installed it):
+```bat
+mkdir C:\Tools\AutoDock-Vina
+copy "%USERPROFILE%\Downloads\vina_1.2.7_win.exe" "C:\Tools\AutoDock-Vina\vina.exe"
+```
 
-\`\`\`bat
+If your browser saved the file somewhere else, change the source path in the `copy` command. Do not use a placeholder path.
+
+#### 4. Verify Vina and tell the runner where it is
+
+```bat
+"C:\Tools\AutoDock-Vina\vina.exe" --version
+"C:\Tools\AutoDock-Vina\vina.exe" --help
 set "BIOTOOLSKIT_VINA_BIN=C:\Tools\AutoDock-Vina\vina.exe"
-\`\`\`
-
-Finally, run:
-
-\`\`\`bat
 biotoolskit-runner check --chemistry
-python -m pytest
-\`\`\`
+```
 
-In CMD, use \`call .venv\Scripts\activate.bat\` and \`set "NAME=value"\`.
-PowerShell activation and environment-variable syntax are different and
-should not be pasted into CMD.
+The version command should identify AutoDock Vina 1.2.7. The help command should display its command-line options. The `set` command applies to the current Command Prompt window; run it again in a new CMD window, or configure the variable persistently in Windows Environment Variables.
+
+Finally, run the test suite:
+
+```bat
+python -m pytest
+```
+
+In CMD, use `call .venv\Scripts\activate.bat` and `set "NAME=value"`. PowerShell activation (`.\.venv\Scripts\Activate.ps1`) and `$env:NAME = "value"` syntax are different and should not be pasted into CMD.
 
 ### Alternative: pip
 
