@@ -68,10 +68,9 @@ def test_successful_vina_run_creates_outputs_and_report(tmp_path: Path):
     def fake_run(command, **kwargs):
         if command[-1] == "--version":
             return subprocess.CompletedProcess(command, 0, "AutoDock Vina 1.2.7\n", "")
+        assert "--log" not in command
         out_path = Path(command[command.index("--out") + 1])
-        log_path = Path(command[command.index("--log") + 1])
         out_path.write_text("MODEL 1\nENDMDL\n", encoding="utf-8")
-        log_path.write_text("Vina run log\n", encoding="utf-8")
         return subprocess.CompletedProcess(
             command, 0,
             "mode | affinity | dist from best mode\n1 -8.2 0.000 0.000\n2 -7.9 1.120 2.400\n",
@@ -85,6 +84,8 @@ def test_successful_vina_run_creates_outputs_and_report(tmp_path: Path):
     assert len(result.affinities) == 2
     assert Path(result.output_file).is_file()
     assert Path(result.vina_log).is_file()
+    assert "AutoDock Vina output" in Path(result.vina_log).read_text(encoding="utf-8")
+    assert "1 -8.2" in Path(result.vina_log).read_text(encoding="utf-8")
     assert Path(result.runner_log).is_file()
     report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
     assert report["status"] == "completed"
@@ -114,6 +115,7 @@ def test_nonzero_vina_exit_writes_failure_report(tmp_path: Path):
     assert report["return_code"] == 2
     assert "invalid input" in report["stderr"]
     assert (job_dir / "runner.log").is_file()
+    assert "invalid input" in (job_dir / "vina.log").read_text(encoding="utf-8")
 
 
 def test_workdir_must_not_already_exist(tmp_path: Path):
