@@ -249,9 +249,9 @@ References: [P2Rank releases](https://github.com/rdk/p2rank/releases),
 [P2Rank user guide](https://github.com/rdk/p2rank/blob/develop/documentation/user-guide.md),
 [P2Rank docking-box guidance](https://github.com/rdk/p2rank/blob/develop/documentation/docking.md).
 
-## Local structure-preparation API (0.4.4)
+## Local structure-preparation API (current Dock 0.5.2; introduced in 0.4.4)
 
-BioToolsKit Dock 0.4.4 exposes local asynchronous preparation operations through
+BioToolsKit Dock 0.5.2 exposes local asynchronous preparation operations through
 the same paired loopback API used by docking:
 
 - `POST /v1/preparations` accepts a receptor PDB, a single-molecule SDF, or a
@@ -268,10 +268,12 @@ One preparation or docking task may run at a time. Receptor preparation in
 this release accepts PDB only and uses the existing Meeko parser path; ligand
 preparation accepts one SDF molecule or SMILES and generates 3D coordinates,
 adds explicit hydrogens, optionally optimizes with MMFF94s/UFF, then calls
-Meeko for PDBQT parameterization. The API does not yet perform pH-based
-protonation/tautomer enumeration, PDB/mmCIF repair, water/cofactor selection,
-P2Rank pocket prediction or blind docking. Those remain separate milestones.
-Preparation files are stored locally under the BioToolsKit jobs directory.
+Meeko for PDBQT parameterization. The current preparation API does not yet provide guided pH-based
+protonation/tautomer selection, missing-heavy-atom/loop repair, user-reviewed
+chain/alternate-location/water/ion/cofactor selection, or a complete
+pre-docking quality-control gate. Local P2Rank 2.5.1 pocket prediction is a
+separate optional capability in Dock 0.5.2. Preparation files are stored
+locally under the BioToolsKit jobs directory.
 
 ## Prepare a receptor
 
@@ -557,10 +559,11 @@ but their in-memory status records are lost; remove those old folders manually
 from the BioToolsKit jobs directory. Do not restart the runner while a job is
 running.
 
-This API milestone does not yet include a website form for receptor/ligand
-uploads, PDB/SDF preparation, binding-site discovery, or docking-box
-generation. Users must prepare PDBQT files and select a scientifically
-justified Vina box before submitting a job.
+The docking-job submission endpoint still consumes prepared receptor and
+ligand PDBQT files and a user-reviewed Vina search box. The Molecular Docking
+Studio website provides local PDB/SDF/SMILES conversion, optional P2Rank pocket
+discovery and a suggested-box handoff. The complete guided repair, protonation
+and pre-docking validation workflow is the active Dock 0.6 development goal.
 
 Modern Chrome may prompt for Loopback Network Access when an HTTPS website
 connects to \`127.0.0.1\`. That browser permission is separate from BioToolsKit
