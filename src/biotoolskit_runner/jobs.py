@@ -212,8 +212,8 @@ class DockingJobManager:
             raise JobArtifactNotFoundError("That artifact is not available.")
         with self._lock:
             job = self._get_job(job_id)
-            if job.status != "completed":
-                raise JobConflictError("Job artifacts are available only after successful completion.")
+            if job.status not in {"completed", "failed", "cancelled"}:
+                raise JobConflictError("Job artifacts are available after the job reaches a terminal state.")
             run_directory = job.directory / "run"
             path = run_directory / filename
             if not path.is_file():
