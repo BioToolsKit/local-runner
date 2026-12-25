@@ -381,7 +381,7 @@ def run_p2rank_prediction(
 
     args = [
         "predict", "-f", str(source), "-o", str(outdir),
-        "-pred_max_pockets", str(max_pockets), "-visualizations", "1",
+        "-visualizations", "1",
     ]
     if profile == "alphafold":
         args.extend(["-c", "alphafold"])
@@ -401,16 +401,14 @@ def run_p2rank_prediction(
             # no user-provided path, chain identifier, or profile is interpolated.
             script = (
                 'cd "$1" || exit 20; '
-                'args=(predict -f "$2" -o "$3" -export_points 1 '
-                '-export_points_format csv -pred_max_pockets "$4" -visualizations 0); '
-                'if [ "$5" = "alphafold" ]; then args+=(-c alphafold); fi; '
-                'if [ -n "$6" ]; then args+=(-chains "$6"); fi; '
+                'args=(predict -f "$2" -o "$3" -visualizations 1); '
+                'if [ "$4" = "alphafold" ]; then args+=(-c alphafold); fi; '
+                'if [ -n "$5" ]; then args+=(-chains "$5"); fi; '
                 'bash ./prank "${args[@]}"'
             )
             command = [
                 bash, "-lc", script, "biotoolskit-dock",
-                bash_root, bash_source, bash_out, str(max_pockets),
-                profile, chains or "",
+                bash_root, bash_source, bash_out, profile, chains or "",
             ]
             shell = False
         else:
