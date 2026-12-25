@@ -53,5 +53,5 @@ jobs:
       - name: Install chemistry dependencies
         run: python -m pip install -e ".[chemistry,test]"
       - name: Run local structure-inspection tests
-        run: python -m pytest tests/test_structure_inspection.py tests/test_api.py -k "structure_inspection" -v
+        run: python -m pytest tests/test_structure_inspection.py tests/test_api.py -v
 
