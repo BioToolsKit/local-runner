@@ -54,14 +54,14 @@ def test_p2rank_capability_returns_install_guidance_when_missing(monkeypatch):
 def _sas_point_line(serial: int, pocket: int, x: float, y: float, z: float, score: float) -> str:
     return (
         f"HETATM{serial:5d} {'C':4s} {'SAS':3s} {'A'}{pocket:4d}    "
-        f"{x:8.3f}{y:8.3f}{z:8.3f}{1.00:6.2f}{score:6.2f}          C\\n"
+        f"{x:8.3f}{y:8.3f}{z:8.3f}{1.00:6.2f}{score:6.2f}          C\n"
     )
 
 
 def _write_fake_p2rank_outputs(source: Path, output_directory: Path) -> None:
     output_directory.mkdir(parents=True, exist_ok=True)
     (output_directory / f"{source.name}_predictions.csv").write_text(
-        "name,rank\\npocket1,1\\n", encoding="utf-8"
+        "name,rank\npocket1,1\n", encoding="utf-8"
     )
     data_directory = output_directory / "visualizations" / "data"
     data_directory.mkdir(parents=True, exist_ok=True)
@@ -102,7 +102,7 @@ def test_p2rank_251_command_uses_visualization_points_on_posix(tmp_path: Path):
     root = tmp_path / "p2rank"
     root.mkdir()
     source = tmp_path / "protein.pdb"
-    source.write_text("ATOM test\\n", encoding="ascii")
+    source.write_text("ATOM test\n", encoding="ascii")
     output = tmp_path / "output"
     captured = {}
 
@@ -135,7 +135,7 @@ def test_p2rank_251_command_uses_visualization_points_on_windows(tmp_path: Path)
     root = tmp_path / "p2rank"
     root.mkdir()
     source = tmp_path / "protein.pdb"
-    source.write_text("ATOM test\\n", encoding="ascii")
+    source.write_text("ATOM test\n", encoding="ascii")
     output = tmp_path / "output"
 
     def fake_run(command, **kwargs):
