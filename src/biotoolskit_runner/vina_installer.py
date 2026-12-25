@@ -97,6 +97,23 @@ def _read_and_validate_release(timeout: int) -> dict:
     return asset
 
 
+def _validate_windows_x64_pe(payload: bytes) -> None:
+    """Reject truncated, non-PE, or non-x86-64 downloads before execution."""
+    if len(payload) < 0x86 or payload[:2] != b"MZ":
+        raise ValueError("The downloaded file does not have a valid Windows executable header.")
+    pe_offset = int.from_bytes(payload[0x3C:0x40], byteorder="little")
+    if pe_offset < 0x40 or pe_offset + 6 > len(payload):
+        raise ValueError("The downloaded Windows executable has an invalid PE header offset.")
+    if payload[pe_offset:pe_offset + 4] != b"PE\\x00\\x00":
+        raise ValueError("The downloaded file is not a valid Windows PE executable.")
+    machine = int.from_bytes(payload[pe_offset + 4:pe_offset + 6], byteorder="little")
+    if machine != 0x8664:
+        raise ValueError(
+            f"The downloaded Windows executable has machine type 0x{machine:04x}; "
+            "64-bit x86 (AMD64) is required."
+        )
+
+
 def _run_version(executable: Path, timeout: int = 15) -> str:
     try:
         completed = subprocess.run(
@@ -179,8 +196,7 @@ def install_vina(
             f"Downloaded asset size mismatch: expected {asset['size']} bytes, "
             f"received {len(payload)} bytes."
         )
-    if len(payload) < 2 or payload[:2] != b"MZ":
-        raise ValueError("The downloaded file does not have a Windows executable signature.")
+    _validate_windows_x64_pe(payload)
 
     expected_digest = asset.get("digest")
     digest = hashlib.sha256(payload).hexdigest()
