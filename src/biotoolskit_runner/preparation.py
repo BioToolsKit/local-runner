@@ -1,0 +1,501 @@
+"""Meeko/RDKit preparation helpers for AutoDock Vina.
+
+This module deliberately keeps chemical preparation explicit: it does not
+silently assign a new protonation state, remove cofactors, or guess a docking
+site. Ligand input is limited to one molecule per SDF file in this milestone.
+"""
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import math
+import os
+import shutil
+import subprocess
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from .errors import (
+    ConfigurationError,
+    DockingExecutionError,
+    InputValidationError,
+)
+
+
+@dataclass(frozen=True)
+class PreparationResult:
+    """Files created by one receptor or ligand preparation operation."""
+
+    structure_type: str
+    input_file: str
+    output_file: str
+    log_file: str
+    report_file: str
+    metadata_file: str | None
+    meeko_version: str
+
+
+def _import_rdkit() -> tuple[Any, Any]:
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import AllChem
+    except ImportError as exc:
+        raise ConfigurationError(
+            "RDKit is required for ligand preparation. Install the chemistry "
+            "dependencies with: python -m pip install -e ".[chemistry]""
+        ) from exc
+    return Chem, AllChem
+
+
+def _get_meeko_version() -> str:
+    try:
+        return importlib.metadata.version("meeko")
+    except importlib.metadata.PackageNotFoundError as exc:
+        raise ConfigurationError(
+            "Meeko is required for PDBQT preparation. Install the chemistry "
+            "dependencies with: python -m pip install -e ".[chemistry]""
+        ) from exc
+
+
+def resolve_meeko_binary(
+    structure_type: str,
+    binary: str | Path | None = None,
+) -> str:
+    """Resolve the installed Meeko CLI without invoking a shell."""
+    if structure_type not in {"receptor", "ligand"}:
+        raise ValueError("structure_type must be 'receptor' or 'ligand'")
+    env_name = (
+        "BIOTOOLSKIT_MEEKO_RECEPTOR_BIN"
+        if structure_type == "receptor"
+        else "BIOTOOLSKIT_MEEKO_LIGAND_BIN"
+    )
+    candidate = str(binary).strip() if binary is not None else ""
+    candidate = candidate or os.environ.get(env_name, "").strip()
+    names = (
+        [candidate] if candidate else
+        (["mk_prepare_receptor.py", "mk_prepare_receptor", "mk_prepare_receptor.exe"]
+         if structure_type == "receptor" else
+         ["mk_prepare_ligand.py", "mk_prepare_ligand", "mk_prepare_ligand.exe"])
+    )
+    for name in names:
+        if not name:
+            continue
+        path = Path(name).expanduser()
+        if path.is_absolute() or path.parent != Path("."):
+            resolved = path.resolve()
+            if resolved.is_file():
+                return str(resolved)
+        else:
+            found = shutil.which(name)
+            if found:
+                return str(Path(found).resolve())
+    raise ConfigurationError(
+        f"Meeko {structure_type} preparation command was not found. "
+        "Install Meeko in the active BioToolsKit environment or set "
+        f"{env_name} to the command's full path."
+    )
+
+
+def check_chemistry_dependencies() -> dict[str, str]:
+    """Return versions and validate RDKit and Meeko command-line tools."""
+    import rdkit
+
+    meeko_version = _get_meeko_version()
+    resolve_meeko_binary("receptor")
+    resolve_meeko_binary("ligand")
+    return {
+        "rdkit": str(rdkit.__version__),
+        "meeko": meeko_version,
+        "receptor_preparation": "available",
+        "ligand_preparation": "available",
+    }
+
+
+def _validate_input_file(
+    value: str | Path,
+    label: str,
+    allowed_suffixes: set[str],
+) -> Path:
+    path = Path(value).expanduser().resolve()
+    if not path.exists() or not path.is_file():
+        raise InputValidationError(f"{label} file was not found: {path}")
+    if path.suffix.lower() not in allowed_suffixes:
+        allowed = ", ".join(sorted(allowed_suffixes))
+        raise InputValidationError(
+            f"{label} must use one of these extensions: {allowed}. Received: {path.suffix or '(none)'}"
+        )
+    if path.stat().st_size == 0:
+        raise InputValidationError(f"{label} file is empty: {path}")
+    return path
+
+
+def _new_output_path(value: str | Path, expected_suffix: str) -> Path:
+    path = Path(value).expanduser().resolve()
+    if path.suffix.lower() != expected_suffix:
+        raise InputValidationError(f"Output filename must end with {expected_suffix}.")
+    if path.exists():
+        raise InputValidationError(
+            f"Refusing to overwrite an existing file: {path}. Choose a new output filename."
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _run_meeko(
+    command: list[str],
+    log_file: Path,
+    timeout_seconds: int,
+    operation: str,
+) -> tuple[str, str]:
+    if timeout_seconds < 1:
+        raise InputValidationError("Preparation timeout must be at least one second.")
+    started = time.monotonic()
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_seconds,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        log_file.write_text(
+            f"{operation} timed out after {timeout_seconds} seconds.\n"
+            f"Elapsed: {time.monotonic() - started:.2f} seconds\n\n"
+            f"STDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
+            encoding="utf-8",
+        )
+        raise DockingExecutionError(
+            f"{operation} exceeded the {timeout_seconds}-second time limit. See {log_file}."
+        ) from exc
+    except OSError as exc:
+        raise ConfigurationError(f"Could not start {operation}: {exc}") from exc
+
+    stdout = completed.stdout or ""
+    stderr = completed.stderr or ""
+    log_file.write_text(
+        f"COMMAND: {command!r}\n"
+        f"EXIT CODE: {completed.returncode}\n"
+        f"ELAPSED: {time.monotonic() - started:.2f} seconds\n\n"
+        f"STDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
+        encoding="utf-8",
+    )
+    if completed.returncode != 0:
+        details = (stderr.strip() or stdout.strip() or "No diagnostic text was returned.")
+        raise DockingExecutionError(
+            f"{operation} failed with exit code {completed.returncode}: {details[-1600:]}. "
+            f"See {log_file}."
+        )
+    return stdout, stderr
+
+
+def _validate_created_pdbqt(path: Path, label: str) -> None:
+    if not path.exists() or not path.is_file() or path.stat().st_size == 0:
+        raise DockingExecutionError(
+            f"Meeko reported success but did not create a non-empty {label} PDBQT file: {path}"
+        )
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        has_atoms = any(line.startswith(("ATOM  ", "HETATM")) for line in handle)
+    if not has_atoms:
+        raise DockingExecutionError(
+            f"The generated {label} PDBQT file contains no ATOM/HETATM records: {path}"
+        )
+
+
+def _write_report(
+    report_file: Path,
+    structure_type: str,
+    input_file: Path,
+    output_file: Path,
+    log_file: Path,
+    metadata_file: Path | None,
+    meeko_version: str,
+    details: dict[str, Any],
+) -> None:
+    report = {
+        "schema_version": 1,
+        "status": "completed",
+        "structure_type": structure_type,
+        "input_file": str(input_file),
+        "output_file": str(output_file),
+        "log_file": str(log_file),
+        "metadata_file": str(metadata_file) if metadata_file else None,
+        "meeko_version": meeko_version,
+        **details,
+    }
+    report_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
+def prepare_receptor(
+    input_file: str | Path,
+    output_file: str | Path,
+    *,
+    meeko_binary: str | Path | None = None,
+    timeout_seconds: int = 900,
+) -> PreparationResult:
+    """Prepare a PDB receptor into a rigid PDBQT file with Meeko."""
+    source = _validate_input_file(input_file, "Receptor", {".pdb"})
+    with source.open("r", encoding="utf-8", errors="replace") as handle:
+        if not any(line.startswith(("ATOM  ", "HETATM")) for line in handle):
+            raise InputValidationError("Receptor PDB contains no ATOM/HETATM records.")
+
+    output = _new_output_path(output_file, ".pdbqt")
+    log_file = output.with_suffix(".prepare.log")
+    report_file = output.with_suffix(".prepare.json")
+    metadata_file = output.with_name(output.stem + ".meeko.json")
+    binary = resolve_meeko_binary("receptor", meeko_binary)
+    meeko_version = _get_meeko_version()
+    command = [
+        binary,
+        "--read_pdb", str(source),
+        "--write_pdbqt", str(output),
+        "--write_json", str(metadata_file),
+    ]
+    _run_meeko(command, log_file, timeout_seconds, "Meeko receptor preparation")
+    _validate_created_pdbqt(output, "receptor")
+    if not metadata_file.exists() or metadata_file.stat().st_size == 0:
+        raise DockingExecutionError(
+            "Meeko produced receptor PDBQT but its parameterization JSON is missing. "
+            f"Review {log_file}."
+        )
+    _write_report(
+        report_file, "receptor", source, output, log_file, metadata_file,
+        meeko_version,
+        {
+            "input_format": "PDB",
+            "preparation_mode": "Meeko --read_pdb (RDKit PDB parser)",
+            "notes": [
+                "No automatic binding-site prediction was performed.",
+                "Review waters, ions, cofactors, missing residues and alternate locations before docking.",
+                "Review Meeko's receptor JSON and preparation log for structural warnings.",
+            ],
+        },
+    )
+    return PreparationResult(
+        "receptor", str(source), str(output), str(log_file),
+        str(report_file), str(metadata_file), meeko_version,
+    )
+
+
+def _optimize_ligand(molecule: Any, all_chem: Any, max_iterations: int) -> str:
+    if all_chem.MMFFHasAllMoleculeParams(molecule):
+        status = all_chem.MMFFOptimizeMolecule(
+            molecule, mmffVariant="MMFF94s", maxIters=max_iterations
+        )
+        return "MMFF94s" if status == 0 else "MMFF94s (optimization did not converge)"
+    if all_chem.UFFHasAllMoleculeParams(molecule):
+        status = all_chem.UFFOptimizeMolecule(molecule, maxIters=max_iterations)
+        return "UFF" if status == 0 else "UFF (optimization did not converge)"
+    raise InputValidationError(
+        "RDKit could not assign MMFF94s or UFF parameters to this ligand. "
+        "Check its elements, valence and charge, or prepare it externally and provide PDBQT."
+    )
+
+
+def _ensure_3d_explicit_hydrogens(
+    molecule: Any,
+    chem: Any,
+    all_chem: Any,
+    *,
+    seed: int,
+    optimize: bool,
+    max_iterations: int,
+) -> tuple[Any, bool, str | None]:
+    if seed < 1 or seed > 2_147_483_647:
+        raise InputValidationError("Conformer seed must be between 1 and 2147483647.")
+    if max_iterations < 1:
+        raise InputValidationError("Optimization iterations must be at least 1.")
+
+    generated_3d = not (
+        molecule.GetNumConformers() > 0 and molecule.GetConformer().Is3D()
+    )
+    if generated_3d:
+        molecule = chem.RemoveHs(molecule)
+        molecule.RemoveAllConformers()
+        molecule = chem.AddHs(molecule)
+        parameters = all_chem.ETKDGv3()
+        parameters.randomSeed = seed
+        status = all_chem.EmbedMolecule(molecule, parameters)
+        if status != 0:
+            raise InputValidationError(
+                "RDKit could not generate a 3D conformer for this ligand. "
+                "Check its structure, stereochemistry, charge and flexibility."
+            )
+    else:
+        molecule = chem.AddHs(molecule, addCoords=True)
+
+    if molecule.GetNumConformers() == 0:
+        raise InputValidationError("Ligand has no 3D conformer after coordinate generation.")
+    conformer = molecule.GetConformer()
+    for atom_index in range(molecule.GetNumAtoms()):
+        point = conformer.GetAtomPosition(atom_index)
+        if not all(math.isfinite(value) for value in (point.x, point.y, point.z)):
+            raise InputValidationError("Ligand contains non-finite 3D coordinates.")
+
+    force_field = _optimize_ligand(molecule, all_chem, max_iterations) if optimize else None
+    return molecule, generated_3d, force_field
+
+
+def _write_normalized_sdf(molecule: Any, chem: Any, output_file: Path) -> None:
+    writer = chem.SDWriter(str(output_file))
+    if writer is None:
+        raise DockingExecutionError(f"Could not create normalized SDF file: {output_file}")
+    try:
+        writer.write(molecule)
+    finally:
+        writer.close()
+    if not output_file.exists() or output_file.stat().st_size == 0:
+        raise DockingExecutionError(f"RDKit did not write a non-empty SDF file: {output_file}")
+
+
+def _prepare_ligand_molecule(
+    molecule: Any,
+    *,
+    name: str,
+    seed: int,
+    optimize: bool,
+    max_iterations: int,
+) -> tuple[Any, bool, str | None]:
+    chem, all_chem = _import_rdkit()
+    if molecule is None:
+        raise InputValidationError("RDKit could not parse the ligand structure.")
+    if molecule.GetNumAtoms() == 0:
+        raise InputValidationError("Ligand contains no atoms.")
+    molecule, generated_3d, force_field = _ensure_3d_explicit_hydrogens(
+        molecule, chem, all_chem, seed=seed,
+        optimize=optimize, max_iterations=max_iterations,
+    )
+    molecule.SetProp("_Name", name)
+    return molecule, generated_3d, force_field
+
+
+def prepare_ligand_from_sdf(
+    input_file: str | Path,
+    output_file: str | Path,
+    *,
+    meeko_binary: str | Path | None = None,
+    timeout_seconds: int = 600,
+    optimize: bool = True,
+    seed: int = 2026,
+    max_iterations: int = 500,
+) -> PreparationResult:
+    """Prepare exactly one molecule from SDF into a ligand PDBQT file."""
+    source = _validate_input_file(input_file, "Ligand", {".sdf"})
+    output = _new_output_path(output_file, ".pdbqt")
+    chem, _ = _import_rdkit()
+    try:
+        supplier = chem.SDMolSupplier(str(source), sanitize=True, removeHs=False)
+        molecules = list(supplier)
+    except Exception as exc:
+        raise InputValidationError(f"Could not read ligand SDF: {exc}") from exc
+    if len(molecules) != 1:
+        raise InputValidationError(
+            f"This release accepts exactly one molecule per SDF file; found {len(molecules)} records."
+        )
+    if molecules[0] is None:
+        raise InputValidationError("RDKit could not parse the molecule in the SDF file.")
+
+    molecule, generated_3d, force_field = _prepare_ligand_molecule(
+        molecules[0], name=source.stem, seed=seed,
+        optimize=optimize, max_iterations=max_iterations,
+    )
+    return _run_ligand_meeko(
+        molecule, source, output, chem, meeko_binary, timeout_seconds,
+        input_format="SDF", generated_3d=generated_3d,
+        force_field=force_field, optimize=optimize, seed=seed,
+    )
+
+
+def prepare_ligand_from_smiles(
+    smiles: str,
+    output_file: str | Path,
+    *,
+    name: str = "ligand",
+    meeko_binary: str | Path | None = None,
+    timeout_seconds: int = 600,
+    optimize: bool = True,
+    seed: int = 2026,
+    max_iterations: int = 500,
+) -> PreparationResult:
+    """Generate a 3D ligand from SMILES and parameterize it using Meeko."""
+    if not smiles or not smiles.strip():
+        raise InputValidationError("SMILES string cannot be empty.")
+    if not name or not name.strip():
+        raise InputValidationError("Ligand name cannot be empty.")
+    output = _new_output_path(output_file, ".pdbqt")
+    chem, _ = _import_rdkit()
+    try:
+        molecule = chem.MolFromSmiles(smiles.strip())
+    except Exception as exc:
+        raise InputValidationError(f"RDKit could not parse the SMILES string: {exc}") from exc
+    if molecule is None:
+        raise InputValidationError("RDKit could not parse the SMILES string. Check its syntax and valence.")
+
+    molecule, generated_3d, force_field = _prepare_ligand_molecule(
+        molecule, name=name.strip(), seed=seed,
+        optimize=optimize, max_iterations=max_iterations,
+    )
+    normalized_sdf = output.with_name(output.stem + ".generated.sdf")
+    _write_normalized_sdf(molecule, chem, normalized_sdf)
+    return _run_ligand_meeko(
+        molecule, normalized_sdf, output, chem, meeko_binary, timeout_seconds,
+        input_format="SMILES", generated_3d=generated_3d,
+        force_field=force_field, optimize=optimize, seed=seed,
+        original_smiles=smiles.strip(),
+    )
+
+
+def _run_ligand_meeko(
+    molecule: Any,
+    source: Path,
+    output: Path,
+    chem: Any,
+    meeko_binary: str | Path | None,
+    timeout_seconds: int,
+    *,
+    input_format: str,
+    generated_3d: bool,
+    force_field: str | None,
+    optimize: bool,
+    seed: int,
+    original_smiles: str | None = None,
+) -> PreparationResult:
+    meeko_binary_path = resolve_meeko_binary("ligand", meeko_binary)
+    meeko_version = _get_meeko_version()
+    normalized_sdf = output.with_name(output.stem + ".normalized.sdf")
+    _write_normalized_sdf(molecule, chem, normalized_sdf)
+    log_file = output.with_suffix(".prepare.log")
+    report_file = output.with_suffix(".prepare.json")
+    command = [
+        meeko_binary_path,
+        "-i", str(normalized_sdf),
+        "-o", str(output),
+    ]
+    _run_meeko(command, log_file, timeout_seconds, "Meeko ligand preparation")
+    _validate_created_pdbqt(output, "ligand")
+    _write_report(
+        report_file, "ligand", source, output, log_file, None,
+        meeko_version,
+        {
+            "input_format": input_format,
+            "original_smiles": original_smiles,
+            "generated_3d_coordinates": generated_3d,
+            "explicit_hydrogens": True,
+            "force_field_optimization": force_field if optimize else "not requested",
+            "conformer_seed": seed,
+            "notes": [
+                "No pH-based protonation or tautomer enumeration was performed.",
+                "Formal charges and stereochemistry were taken from the supplied molecular representation.",
+                "Confirm ligand protonation, tautomer and stereochemistry before interpreting docking scores.",
+            ],
+        },
+    )
+    return PreparationResult(
+        "ligand", str(source), str(output), str(log_file),
+        str(report_file), None, meeko_version,
+    )
