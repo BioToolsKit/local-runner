@@ -353,7 +353,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "stage": "job_execution_v1",
                 "operations": [
                     "health", "pair", "capabilities", "submit_docking",
-                    "job_status", "cancel_job", "download_artifact",
+                    "job_status", "cancel_job", "download_artifact", "cleanup_job",
                 ],
                 "job_submission_enabled": True,
                 "message": "Local PDBQT docking jobs are enabled.",
@@ -465,6 +465,22 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "status_url": f"/v1/jobs/{job_id}",
                 "cancel_url": f"/v1/jobs/{job_id}/cancel",
             })
+            return
+
+        cleanup_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})/cleanup", path)
+        if cleanup_match:
+            if not self._authorized():
+                return
+            try:
+                self._send_json(
+                    200, self.server.job_manager.cleanup(cleanup_match.group(1))
+                )
+            except JobNotFoundError as exc:
+                self._send_json(404, {"error": "job_not_found", "message": str(exc)})
+            except JobConflictError as exc:
+                self._send_json(409, {"error": "job_cannot_be_deleted", "message": str(exc)})
+            except OSError as exc:
+                self._send_json(500, {"error": "job_cleanup_failed", "message": str(exc)})
             return
 
         cancel_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})/cancel", path)
