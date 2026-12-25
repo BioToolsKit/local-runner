@@ -1,4 +1,4 @@
-# BioToolsKit Local Runner
+# BioToolsKit Dock
 
 A local execution engine for BioToolsKit scientific tools. It prepares
 molecular docking inputs with **Meeko + RDKit** and executes **AutoDock Vina**
@@ -6,7 +6,10 @@ on the visitor's computer. Its opt-in localhost API supports authenticated,
 bounded docking jobs using prepared receptor and ligand PDBQT files.
 
 The website currently supports pairing; its full docking-job form is a
-separate frontend milestone. A desktop installer is not included.
+separate frontend milestone. The preferred Windows/Linux/macOS command is `biotoolskit-dock`. The old
+`biotoolskit-runner` command remains installed as a compatibility alias for
+existing scripts. The GitHub repository path remains
+`BioToolsKit/local-runner` so current clone URLs continue to work.
 
 ## Current capabilities
 
@@ -55,7 +58,7 @@ From the repository root:
 
 ```bash
 micromamba env create -f environment.yml
-micromamba activate biotoolskit-runner
+micromamba activate biotoolskit-dock
 python -m pip install -e ".[test]"
 ```
 
@@ -64,16 +67,16 @@ python -m pip install -e ".[test]"
 For a fresh Windows x86-64 installation, clone the repository and run the included setup script:
 
 ```bat
-git clone https://github.com/BioToolsKit/local-runner.git
-cd /d local-runner
-setup_windows.bat
+git clone https://github.com/BioToolsKit/local-runner.git biotoolskit-dock
+cd /d biotoolskit-dock
+call setup_windows.bat
 ```
 
 The setup script:
 1. Creates a Python 3.11 virtual environment if one does not already exist.
-2. Installs BioToolsKit Local Runner, RDKit, Meeko and chemistry dependencies.
+2. Installs BioToolsKit Dock, RDKit, Meeko and chemistry dependencies.
 3. Downloads and validates the official AutoDock Vina 1.2.7 Windows executable.
-4. Runs biotoolskit-runner check --chemistry to verify the installation.
+4. Runs `biotoolskit-dock check --chemistry` to verify the installation.
 When you run the script from an open Command Prompt, it leaves that window in the repository with the virtual environment activated.
 
 Vina is deliberately stored **outside the Python virtual environment**, so recreating .venv will not remove it. Its default per-user location is:
@@ -97,9 +100,9 @@ python --version
 where python
 python -m pip install --upgrade pip
 python -m pip install -e ".[chemistry,test]"
-biotoolskit-runner install-vina
+biotoolskit-dock install-vina
 set "BIOTOOLSKIT_VINA_BIN="
-biotoolskit-runner check --chemistry
+biotoolskit-dock check --chemistry
 python -m pytest
 ```
 
@@ -107,7 +110,7 @@ Use a registered 64-bit CPython 3.11 installation. python --version should repor
 
 If py -0p does not list Python 3.11, install 64-bit CPython 3.11 with the Windows Python Launcher, open a new Command Prompt, and repeat the steps.
 
-The install-vina command retrieves the pinned Windows executable from the official [AutoDock Vina v1.2.7 GitHub release](https://github.com/forlilab/AutoDock-Vina/releases/tag/v1.2.7), validates the release metadata, asset size and Windows executable signature, and then checks the executable's reported version before installation. GitHub currently publishes no SHA-256 digest for this release asset; the installer reports the locally calculated SHA-256 but does not claim it is an official checksum. Use biotoolskit-runner install-vina --force to download and replace the managed executable again.
+The install-vina command retrieves the pinned Windows executable from the official [AutoDock Vina v1.2.7 GitHub release](https://github.com/forlilab/AutoDock-Vina/releases/tag/v1.2.7), validates the release metadata, asset size and Windows executable signature, and then checks the executable's reported version before installation. GitHub currently publishes no SHA-256 digest for this release asset; the installer reports the locally calculated SHA-256 but does not claim it is an official checksum. Use biotoolskit-dock install-vina --force to download and replace the managed executable again.
 
 In CMD, use call .venv\Scripts\activate.bat and set "NAME=value". PowerShell activation and $env:NAME = "value" syntax are different and should not be pasted into CMD.
 
@@ -143,8 +146,8 @@ export BIOTOOLSKIT_VINA_BIN="/usr/local/bin/vina"
 ## Check the installation
 
 ```bash
-biotoolskit-runner --version
-biotoolskit-runner check --chemistry
+biotoolskit-dock --version
+biotoolskit-dock check --chemistry
 ```
 
 The check confirms that Vina, RDKit and the Meeko receptor/ligand preparation
@@ -155,7 +158,7 @@ commands can be found.
 Input: a receptor PDB file.
 
 ```bash
-biotoolskit-runner prepare-receptor \
+biotoolskit-dock prepare-receptor \
   --input receptor.pdb \
   --output prepared_receptor.pdbqt
 ```
@@ -178,13 +181,13 @@ Select a parser explicitly when needed:
 
 ```bash
 # Automatic: RDKit first, then bundled ProDy fallback (default)
-biotoolskit-runner prepare-receptor --input receptor.pdb --output receptor.pdbqt
+biotoolskit-dock prepare-receptor --input receptor.pdb --output receptor.pdbqt
 
 # Force the bundled ProDy parser
-biotoolskit-runner prepare-receptor --input receptor.pdb --output receptor.pdbqt --parser prody
+biotoolskit-dock prepare-receptor --input receptor.pdb --output receptor.pdbqt --parser prody
 
 # Force the RDKit PDB parser
-biotoolskit-runner prepare-receptor --input receptor.pdb --output receptor.pdbqt --parser rdkit
+biotoolskit-dock prepare-receptor --input receptor.pdb --output receptor.pdbqt --parser rdkit
 ```
 
 Meeko's parser options are documented in its
@@ -198,7 +201,7 @@ RDKit generates a deterministic 3D conformer. Explicit hydrogens are added
 before Meeko parameterization.
 
 ```bash
-biotoolskit-runner prepare-ligand \
+biotoolskit-dock prepare-ligand \
   --input ligand.sdf \
   --output prepared_ligand.pdbqt
 ```
@@ -207,7 +210,7 @@ By default RDKit attempts MMFF94s minimization and falls back to UFF when
 MMFF94s parameters are unavailable. To skip minimization:
 
 ```bash
-biotoolskit-runner prepare-ligand \
+biotoolskit-dock prepare-ligand \
   --input ligand.sdf \
   --output prepared_ligand.pdbqt \
   --no-optimize
@@ -216,7 +219,7 @@ biotoolskit-runner prepare-ligand \
 ## Generate a ligand from SMILES
 
 ```bash
-biotoolskit-runner prepare-ligand \
+biotoolskit-dock prepare-ligand \
   --smiles "CCO" \
   --name ethanol \
   --output ethanol.pdbqt \
@@ -234,7 +237,7 @@ coordinates and dimensions below are placeholders; they are not recommended
 settings for an arbitrary protein.
 
 ```bash
-biotoolskit-runner dock \
+biotoolskit-dock dock \
   --receptor prepared_receptor.pdbqt \
   --ligand prepared_ligand.pdbqt \
   --center-x 10.0 --center-y 12.0 --center-z 8.0 \
@@ -351,7 +354,7 @@ the LAN or the public internet.
 
 Start it from the activated runner environment with:
 
-    biotoolskit-runner serve
+    biotoolskit-dock serve
 
 The terminal prints the chosen localhost URL and a one-time pairing code. The
 code expires after ten minutes, is accepted once, and is never placed in a URL
@@ -360,7 +363,7 @@ website Origin. The default is https://biotoolskit.github.io.
 
 For local website development, explicitly set the development origin:
 
-    biotoolskit-runner serve --origin http://localhost:5173
+    biotoolskit-dock serve --origin http://localhost:5173
 
 The server rejects other origins and Host values, restricts CORS methods and
 headers, limits pairing request bodies, rate-limits pairing attempts, and
