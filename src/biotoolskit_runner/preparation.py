@@ -44,7 +44,7 @@ def _import_rdkit() -> tuple[Any, Any]:
     except ImportError as exc:
         raise ConfigurationError(
             "RDKit is required for ligand preparation. Install the chemistry "
-            "dependencies with: python -m pip install -e '.[chemistry]'.
+            "dependencies with: python -m pip install -e '.[chemistry]'."
         ) from exc
     return Chem, AllChem
 
@@ -55,7 +55,7 @@ def _get_meeko_version() -> str:
     except importlib.metadata.PackageNotFoundError as exc:
         raise ConfigurationError(
             "Meeko is required for PDBQT preparation. Install the chemistry "
-            "dependencies with: python -m pip install -e '.[chemistry]'.
+            "dependencies with: python -m pip install -e '.[chemistry]'."
         ) from exc
 
 
