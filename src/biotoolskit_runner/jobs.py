@@ -207,6 +207,15 @@ class DockingJobManager:
         with self._lock:
             return self._snapshot(self._get_job(job_id))
 
+    def cleanup(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            job = self._get_job(job_id)
+            if job.status in {"queued", "running"}:
+                raise JobConflictError("An active job cannot be deleted.")
+            shutil.rmtree(job.directory)
+            del self._jobs[job_id]
+            return {"job_id": job_id, "deleted": True}
+
     def artifact(self, job_id: str, filename: str) -> tuple[Path, str]:
         if filename not in _ALLOWED_ARTIFACTS:
             raise JobArtifactNotFoundError("That artifact is not available.")
