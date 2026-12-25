@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import DockingCancelledError
-from .vina import DockingSettings, run_vina
+from .vina import DockingSettings, _validate_settings, run_vina
 
 MAX_RECEPTOR_BYTES = 8 * 1024 * 1024
 MAX_LIGAND_BYTES = 8 * 1024 * 1024
@@ -112,6 +112,7 @@ class DockingJobManager:
         *,
         timeout_seconds: int = MAX_JOB_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
+        _validate_settings(settings)
         _validate_pdbqt_bytes(receptor_bytes, "Receptor", MAX_RECEPTOR_BYTES)
         _validate_pdbqt_bytes(ligand_bytes, "Ligand", MAX_LIGAND_BYTES)
         if len(receptor_bytes) + len(ligand_bytes) > MAX_TOTAL_INPUT_BYTES:
@@ -173,6 +174,7 @@ class DockingJobManager:
                 workdir=job.directory / "run",
                 timeout_seconds=job.timeout_seconds,
                 cancel_event=job.cancel_event,
+                job_id=job.job_id,
             )
         except DockingCancelledError:
             with self._lock:
