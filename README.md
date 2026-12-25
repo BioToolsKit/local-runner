@@ -398,8 +398,11 @@ Each request receives a generated job ID and its own directory under
 %LOCALAPPDATA%/BioToolsKit/jobs/ on Windows (or the user's BioToolsKit data
 directory on Linux/macOS). The API exposes only the allowlisted pose, log and
 JSON report files. Job status is kept in memory for the lifetime of the runner
-process; the job files remain on disk until explicitly cleaned up. Do not
-restart the runner while a job is running.
+process. While the runner is running, a terminal job can be deleted through its
+cleanup endpoint. If the runner is restarted, older job folders remain on disk
+but their in-memory status records are lost; remove those old folders manually
+from the BioToolsKit jobs directory. Do not restart the runner while a job is
+running.
 
 This API milestone does not yet include a website form for receptor/ligand
 uploads, PDB/SDF preparation, binding-site discovery, or docking-box
