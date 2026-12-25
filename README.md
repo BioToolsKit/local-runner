@@ -73,6 +73,7 @@ The setup script:
 2. Installs BioToolsKit Local Runner, RDKit, Meeko and chemistry dependencies.
 3. Downloads and validates the official AutoDock Vina 1.2.7 Windows executable.
 4. Runs biotoolskit-runner check --chemistry to verify the installation.
+When you run the script from an open Command Prompt, it leaves that window in the repository with the virtual environment activated.
 
 Vina is deliberately stored **outside the Python virtual environment**, so recreating .venv will not remove it. Its default per-user location is:
 
