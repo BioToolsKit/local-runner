@@ -127,10 +127,12 @@ On Linux and macOS, install the matching Vina executable separately from the
 Set its path when it is not on PATH:
 
 **Windows PowerShell**
-```powershell
-$env:BIOTOOLSKIT_VINA_BIN = "%USERPROFILE%\Tools\AutoDock-Vina\vina.exe"
-```
 
+The default managed installation is discovered automatically, so no environment variable is required. For a custom executable path:
+
+```powershell
+$env:BIOTOOLSKIT_VINA_BIN = "$env:USERPROFILE\Tools\AutoDock-Vina\vina.exe"
+```
 **Linux/macOS**
 ```bash
 export BIOTOOLSKIT_VINA_BIN="/usr/local/bin/vina"
