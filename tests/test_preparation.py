@@ -13,6 +13,8 @@ from rdkit.Chem import AllChem
 
 from biotoolskit_runner.errors import InputValidationError
 from biotoolskit_runner.preparation import (
+    check_chemistry_dependencies,
+    resolve_meeko_binary,
     prepare_ligand_from_sdf,
     prepare_ligand_from_smiles,
     prepare_receptor,
@@ -141,3 +143,22 @@ def test_multiple_molecule_sdf_is_rejected(tmp_path: Path):
 
     with pytest.raises(InputValidationError, match="exactly one molecule"):
         prepare_ligand_from_sdf(source, tmp_path / "multiple.pdbqt", meeko_binary=meeko)
+
+
+
+def test_installed_meeko_commands_are_discoverable_and_respond_to_help():
+    versions = check_chemistry_dependencies()
+    assert versions["rdkit"]
+    assert versions["meeko"].startswith("0.9.")
+    for kind in ("receptor", "ligand"):
+        executable = resolve_meeko_binary(kind)
+        completed = subprocess.run(
+            [executable, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            shell=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        assert "usage" in (completed.stdout + completed.stderr).lower()
