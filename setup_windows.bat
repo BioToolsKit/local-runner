@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 
 echo ==========================================
-echo BioToolsKit Local Runner - Windows setup
+echo BioToolsKit Dock - Windows setup
 echo ==========================================
 
 where py >nul 2>&1
@@ -38,15 +38,15 @@ rem Clear any stale path override from an earlier manual setup.
 set "BIOTOOLSKIT_VINA_BIN="
 
 echo Installing the official AutoDock Vina Windows executable...
-biotoolskit-runner install-vina
+biotoolskit-dock install-vina
 if errorlevel 1 exit /b 1
 
 echo Verifying BioToolsKit, RDKit, Meeko and Vina...
-biotoolskit-runner check --chemistry
+biotoolskit-dock check --chemistry
 if errorlevel 1 exit /b 1
 
 echo.
-echo BioToolsKit Local Runner setup completed successfully.
+echo BioToolsKit Dock setup completed successfully.
 echo Start a new Command Prompt and activate the environment with:
 echo   cd /d "%~dp0"
 echo   call .venv\Scripts\activate.bat
