@@ -11,7 +11,7 @@ BioToolsKit website, or include a desktop installer.
 
 | Input | Preparation | Output |
 |---|---|---|
-| Receptor PDB | Meeko receptor preparation | Receptor PDBQT + Meeko JSON |
+| Receptor PDB | Meeko RDKit parser with automatic fallback to its bundled ProDy parser | Receptor PDBQT + Meeko JSON + parser diagnostics |
 | Ligand SDF (one molecule) | RDKit adds missing hydrogens, creates 3D coordinates if needed, optionally minimizes; Meeko parameterizes | Ligand PDBQT |
 | Ligand SMILES | RDKit creates a molecule, adds hydrogens, generates a 3D conformer and optionally minimizes; Meeko parameterizes | Ligand PDBQT |
 | Receptor + ligand PDBQT | AutoDock Vina | Docked poses, logs, affinity table and JSON report |
@@ -38,7 +38,7 @@ BioToolsKit website, or include a desktop installer.
 ## Requirements
 
 - Python 3.10 or newer.
-- Meeko 0.9.0 and RDKit for structure preparation.
+- Meeko 0.9.0 and RDKit for structure preparation. Meeko includes the PDB/mmCIF parsers used by its ProDy input mode; a separate ProDy installation is not required.
 - AutoDock Vina command-line executable for docking.
 - Windows, Linux or macOS.
 
@@ -165,8 +165,30 @@ Meeko writes:
 - `prepared_receptor.prepare.json` – BioToolsKit preparation report.
 - `prepared_receptor.prepare.log` – original command and diagnostics.
 
-Meeko uses its RDKit PDB parser through `--read_pdb`. This first version
-accepts PDB input; mmCIF and specialized receptor handling will be added later.
+By default, BioToolsKit tries Meeko's RDKit PDB parser first and automatically
+retries with Meeko's bundled ProDy parser if the first parse/preparation attempt
+fails. This handles some PDB files with interrupted or discontinuous residues
+that the RDKit parser rejects. The preparation report records the parser
+selected and each parser attempt; the preparation log preserves both sets of
+diagnostics. The ProDy parser is included with Meeko 0.9.0, so no separate
+ProDy package needs to be installed.
+
+Select a parser explicitly when needed:
+
+```bash
+# Automatic: RDKit first, then bundled ProDy fallback (default)
+biotoolskit-runner prepare-receptor --input receptor.pdb --output receptor.pdbqt
+
+# Force the bundled ProDy parser
+biotoolskit-runner prepare-receptor --input receptor.pdb --output receptor.pdbqt --parser prody
+
+# Force the RDKit PDB parser
+biotoolskit-runner prepare-receptor --input receptor.pdb --output receptor.pdbqt --parser rdkit
+```
+
+Meeko's parser options are documented in its
+[receptor CLI reference](https://meeko.readthedocs.io/en/develop/rec_cli_options.html)
+and [installation guide](https://meeko.readthedocs.io/en/develop/installation.html).
 
 ## Prepare a ligand from SDF
 
@@ -244,6 +266,40 @@ process tests verify integration and file handling; they do not replace a
 real receptor/ligand preparation or docking validation with a scientifically
 curated structure pair.
 
+## Real docking integration validation
+
+An opt-in integration test reproduces the 1IEP c-Abl–imatinib tutorial using
+pinned input structures from an immutable AutoDock Vina repository commit. It
+runs receptor preparation (including the RDKit-to-ProDy fallback), ligand
+preparation, real Vina docking at exhaustiveness 32, Meeko pose export through
+its Python API, and symmetry-corrected heavy-atom RMSD against the
+crystallographic ligand.
+
+The regular CI suite does not run this slower network-dependent test. To run
+it locally, make sure the chemistry dependencies and a working Vina executable
+are installed, then set the opt-in variable.
+
+**Windows Command Prompt**
+```bat
+set "BIOTOOLSKIT_RUN_INTEGRATION=1"
+python -m pytest -m integration -v
+set "BIOTOOLSKIT_RUN_INTEGRATION="
+```
+
+**Linux/macOS**
+```bash
+export BIOTOOLSKIT_RUN_INTEGRATION=1
+python -m pytest -m integration -v
+unset BIOTOOLSKIT_RUN_INTEGRATION
+```
+
+The test needs internet access to download the two small example input files
+from the pinned AutoDock Vina source commit, plus a working Vina executable.
+It checks that at least one docked pose has a symmetry-corrected heavy-atom
+RMSD below 2.0 Å. A passing result validates this reference system; it does
+not establish accuracy for arbitrary proteins, ligands, protonation states,
+or docking sites.
+
 ## Security boundary
 
 This release is a CLI only. It does not start a network service, accept web
@@ -260,7 +316,7 @@ and tested.
 - [x] SMILES-to-3D ligand generation with RDKit + Meeko
 - [x] Reports and logs for preparation and docking
 - [x] Core and chemistry CI tests
-- [ ] Full end-to-end validation using a curated receptor/ligand example
+- [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery\n- [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
 - [ ] Local job API
 - [ ] Website pairing and connection UI
 - [x] Windows setup script (CLI bootstrap; not a packaged desktop installer)
