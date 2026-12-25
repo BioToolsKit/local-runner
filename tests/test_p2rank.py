@@ -122,6 +122,7 @@ def test_p2rank_251_command_uses_visualization_points_on_posix(tmp_path: Path):
     command = captured["command"]
     assert "-export_points" not in command
     assert "-export_points_format" not in command
+    assert "-pred_max_pockets" not in command
     assert command[command.index("-visualizations") + 1] == "1"
     assert prediction.is_file()
     assert points.is_file()
@@ -156,6 +157,7 @@ def test_p2rank_251_command_uses_visualization_points_on_windows(tmp_path: Path)
     command = run.call_args.args[0]
     script = command[2]
     assert "export_points" not in script
+    assert "pred_max_pockets" not in script
     assert "-visualizations 1" in script
     assert prediction.is_file()
     assert points.is_file()
