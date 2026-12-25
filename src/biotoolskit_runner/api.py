@@ -1,23 +1,34 @@
-"""Secure localhost API bootstrap for BioToolsKit Local Runner.
-
-This first API milestone intentionally exposes connectivity and pairing only.
-Scientific job submission remains disabled until job isolation and cancellation
-are implemented.
-"""
+"""Secure localhost API for pairing and isolated local molecular-docking jobs."""
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 import json
+import math
+import os
+import re
 import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__
+from .jobs import (
+    MAX_JOB_TIMEOUT_SECONDS,
+    DockingJobManager,
+    JobArtifactNotFoundError,
+    JobBusyError,
+    JobConflictError,
+    JobNotFoundError,
+)
+from .vina import DockingSettings, _validate_settings
 
 DEFAULT_ALLOWED_ORIGIN = "https://biotoolskit.github.io"
 MAX_JSON_BYTES = 16 * 1024
+MAX_JOB_JSON_BYTES = 24 * 1024 * 1024
 PAIRING_TTL_SECONDS = 300
 MAX_PAIRING_ATTEMPTS = 5
 
@@ -49,6 +60,100 @@ def validate_allowed_origin(origin: str) -> str:
     )
 
 
+def _number(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number.")
+    try:
+        number = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number.") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite.")
+    return number
+
+
+def _integer(value: object, name: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer.")
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}.")
+    return value
+
+
+def _decode_file_field(value: object, name: str, max_bytes: int) -> bytes:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{name} must be a non-empty base64 string.")
+    if len(value) > ((max_bytes + 2) // 3) * 4:
+        raise ValueError(f"{name} exceeds the permitted encoded size.")
+    try:
+        encoded = value.encode("ascii")
+        data = base64.b64decode(encoded, validate=True)
+    except (UnicodeEncodeError, binascii.Error, ValueError) as exc:
+        raise ValueError(f"{name} must contain valid base64 data.") from exc
+    if not data or len(data) > max_bytes:
+        raise ValueError(f"{name} must decode to between 1 byte and {max_bytes} bytes.")
+    return data
+
+
+def _parse_job_request(
+    payload: dict[str, object],
+) -> tuple[bytes, bytes, DockingSettings]:
+    required_top = {"receptor_base64", "ligand_base64", "settings"}
+    if set(payload) != required_top:
+        raise ValueError("Request must contain only receptor_base64, ligand_base64, and settings.")
+
+    receptor_bytes = _decode_file_field(
+        payload["receptor_base64"], "receptor_base64", 8 * 1024 * 1024
+    )
+    ligand_bytes = _decode_file_field(
+        payload["ligand_base64"], "ligand_base64", 8 * 1024 * 1024
+    )
+    if len(receptor_bytes) + len(ligand_bytes) > 12 * 1024 * 1024:
+        raise ValueError("Combined receptor and ligand files exceed the 12 MiB total limit.")
+
+    raw = payload["settings"]
+    if not isinstance(raw, dict):
+        raise ValueError("settings must be a JSON object.")
+    required = {"center_x", "center_y", "center_z", "size_x", "size_y", "size_z"}
+    optional = {"cpu", "exhaustiveness", "num_modes", "energy_range", "min_rmsd", "seed"}
+    if not required.issubset(raw) or not set(raw).issubset(required | optional):
+        raise ValueError(
+            "settings must include center_x/y/z and size_x/y/z; optional values are cpu, "
+            "exhaustiveness, num_modes, energy_range, min_rmsd, and seed."
+        )
+
+    center = [_number(raw[f"center_{axis}"], f"center_{axis}") for axis in "xyz"]
+    if any(abs(value) > 1000 for value in center):
+        raise ValueError("Docking box center coordinates must be between -1000 and 1000 Å.")
+    sizes = [_number(raw[f"size_{axis}"], f"size_{axis}") for axis in "xyz"]
+    if any(value < 1 or value > 50 for value in sizes):
+        raise ValueError("Each docking box dimension must be between 1 and 50 Å.")
+
+    cpu_limit = max(1, min(8, os.cpu_count() or 1))
+    cpu = _integer(raw.get("cpu", min(4, cpu_limit)), "cpu", 1, cpu_limit)
+    exhaustiveness = _integer(raw.get("exhaustiveness", 8), "exhaustiveness", 1, 32)
+    num_modes = _integer(raw.get("num_modes", 9), "num_modes", 1, 20)
+    energy_range = _number(raw.get("energy_range", 3.0), "energy_range")
+    min_rmsd = _number(raw.get("min_rmsd", 1.0), "min_rmsd")
+    if not 0 <= energy_range <= 10:
+        raise ValueError("energy_range must be between 0 and 10.")
+    if not 0 <= min_rmsd <= 5:
+        raise ValueError("min_rmsd must be between 0 and 5.")
+    seed_value = raw.get("seed")
+    seed = None if seed_value is None else _integer(
+        seed_value, "seed", 1, 2_147_483_647
+    )
+
+    settings = DockingSettings(
+        center_x=center[0], center_y=center[1], center_z=center[2],
+        size_x=sizes[0], size_y=sizes[1], size_z=sizes[2],
+        cpu=cpu, exhaustiveness=exhaustiveness, num_modes=num_modes,
+        energy_range=energy_range, min_rmsd=min_rmsd, seed=seed,
+    )
+    _validate_settings(settings)
+    return receptor_bytes, ligand_bytes, settings
+
+
 class LocalRunnerHTTPServer(ThreadingHTTPServer):
     """Threaded HTTP server bound exclusively to IPv4 loopback."""
 
@@ -61,6 +166,7 @@ class LocalRunnerHTTPServer(ThreadingHTTPServer):
         allowed_origin: str = DEFAULT_ALLOWED_ORIGIN,
         port: int = 0,
         pairing_code: str | None = None,
+        job_manager: DockingJobManager | None = None,
     ) -> None:
         if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
             raise ValueError("Port must be an integer from 0 to 65535.")
@@ -72,6 +178,7 @@ class LocalRunnerHTTPServer(ThreadingHTTPServer):
         self._pairing_attempts = 0
         self._auth_token: str | None = None
         self._state_lock = threading.Lock()
+        self.job_manager = job_manager or DockingJobManager()
         super().__init__(("127.0.0.1", port), _RequestHandler)
 
     @property
@@ -111,6 +218,21 @@ class _RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_file(self, path: Path, filename: str) -> None:
+        size = path.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Disposition", "attachment; filename=" + filename)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Vary", "Origin")
+        if self.headers.get("Origin") == self.server.allowed_origin:
+            self.send_header("Access-Control-Allow-Origin", self.server.allowed_origin)
+        self.end_headers()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                self.wfile.write(chunk)
     def _send_empty(self, status: int = 204) -> None:
         self.send_response(status)
         self.send_header("Content-Length", "0")
@@ -134,7 +256,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _read_json(self) -> dict[str, object] | None:
+    def _read_json(self, max_bytes: int = MAX_JSON_BYTES) -> dict[str, object] | None:
         if self.headers.get("Transfer-Encoding"):
             self.close_connection = True
             self._send_json(400, {"error": "transfer_encoding_not_supported"})
@@ -153,7 +275,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._send_json(411, {"error": "content_length_required"})
             return None
-        if length > MAX_JSON_BYTES:
+        if length > max_bytes:
             self.close_connection = True
             self._send_json(413, {"error": "request_body_too_large"})
             return None
@@ -170,6 +292,18 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "json_object_required"})
             return None
         return value
+
+    def _require_empty_body(self) -> bool:
+        raw_length = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_length)
+        except ValueError:
+            length = -1
+        if self.headers.get("Transfer-Encoding") or length != 0:
+            self.close_connection = True
+            self._send_json(400, {"error": "request_body_not_allowed"})
+            return False
+        return True
 
     def _authorized(self) -> bool:
         header = self.headers.get("Authorization", "")
@@ -209,7 +343,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self._validate_host_and_origin():
             return
-        if self.path == "/v1/health":
+        path = urlsplit(self.path).path
+        if path == "/v1/health":
             with self.server._state_lock:
                 paired = self.server._auth_token is not None
             self._send_json(200, {
@@ -218,68 +353,169 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "runner_version": __version__,
                 "status": "ready",
                 "paired": paired,
-                "job_submission_enabled": False,
+                "job_submission_enabled": True,
             })
             return
-        if self.path == "/v1/capabilities":
+        if path == "/v1/capabilities":
             if not self._authorized():
                 return
             self._send_json(200, {
                 "api_version": 1,
                 "runner_version": __version__,
-                "stage": "connectivity_only",
-                "operations": ["health", "pair", "capabilities"],
-                "job_submission_enabled": False,
-                "message": "Scientific job submission is not enabled in this API milestone.",
+                "stage": "job_execution_v1",
+                "operations": [
+                    "health", "pair", "capabilities", "submit_docking",
+                    "job_status", "cancel_job", "download_artifact", "cleanup_job",
+                ],
+                "job_submission_enabled": True,
+                "message": "Local PDBQT docking jobs are enabled.",
             })
+            return
+
+        status_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})", path)
+        if status_match:
+            if not self._authorized():
+                return
+            try:
+                self._send_json(200, self.server.job_manager.get(status_match.group(1)))
+            except JobNotFoundError as exc:
+                self._send_json(404, {"error": "job_not_found", "message": str(exc)})
+            return
+
+        file_match = re.fullmatch(
+            r"/v1/jobs/([0-9a-f]{32})/files/([A-Za-z0-9._-]+)", path
+        )
+        if file_match:
+            if not self._authorized():
+                return
+            try:
+                artifact_path, filename = self.server.job_manager.artifact(
+                    file_match.group(1), file_match.group(2)
+                )
+                self._send_file(artifact_path, filename)
+            except JobNotFoundError as exc:
+                self._send_json(404, {"error": "job_not_found", "message": str(exc)})
+            except JobArtifactNotFoundError as exc:
+                self._send_json(404, {"error": "artifact_not_found", "message": str(exc)})
+            except JobConflictError as exc:
+                self._send_json(409, {"error": "job_not_completed", "message": str(exc)})
             return
         self._send_json(404, {"error": "not_found"})
 
     def do_POST(self) -> None:
         if not self._validate_host_and_origin():
             return
-        if self.path != "/v1/pair":
-            self._send_json(404, {"error": "not_found"})
-            return
+        path = urlsplit(self.path).path
 
-        payload = self._read_json()
-        if payload is None:
-            return
-        if set(payload) != {"code"} or not isinstance(payload.get("code"), str):
-            self._send_json(400, {"error": "body_must_contain_only_code"})
-            return
+        if path == "/v1/pair":
+            payload = self._read_json()
+            if payload is None:
+                return
+            if set(payload) != {"code"} or not isinstance(payload.get("code"), str):
+                self._send_json(400, {"error": "body_must_contain_only_code"})
+                return
 
-        with self.server._state_lock:
-            if self.server._auth_token is not None:
-                self._send_json(409, {"error": "already_paired_restart_runner_to_pair_again"})
-                return
-            if self.server._pairing_attempts >= MAX_PAIRING_ATTEMPTS:
-                self._send_json(429, {"error": "pairing_attempt_limit_reached"})
-                return
-            if time.monotonic() > self.server._pairing_expires_at:
+            with self.server._state_lock:
+                if self.server._auth_token is not None:
+                    self._send_json(409, {"error": "already_paired_restart_runner_to_pair_again"})
+                    return
+                if self.server._pairing_attempts >= MAX_PAIRING_ATTEMPTS:
+                    self._send_json(429, {"error": "pairing_attempt_limit_reached"})
+                    return
+                if time.monotonic() > self.server._pairing_expires_at:
+                    self.server._pairing_code = None
+                    self._send_json(410, {"error": "pairing_code_expired_restart_runner"})
+                    return
+                self.server._pairing_attempts += 1
+                expected_code = self.server._pairing_code
+                # Pairing codes are URL-safe ASCII tokens. JSON can represent an
+                # unpaired Unicode surrogate, so encode strictly as ASCII and
+                # treat any non-ASCII credential as a failed attempt.
+                try:
+                    supplied_code = payload["code"].encode("ascii")
+                except UnicodeEncodeError:
+                    supplied_code = b""
+                if not expected_code or not hmac.compare_digest(
+                    supplied_code,
+                    expected_code.encode("ascii") if expected_code else b"",
+                ):
+                    self._send_json(401, {"error": "invalid_pairing_code"})
+                    return
+                token = secrets.token_urlsafe(32)
+                self.server._auth_token = token
                 self.server._pairing_code = None
-                self._send_json(410, {"error": "pairing_code_expired_restart_runner"})
-                return
-            self.server._pairing_attempts += 1
-            expected_code = self.server._pairing_code
-            # Pairing codes are URL-safe ASCII tokens. JSON can represent an
-            # unpaired Unicode surrogate, so encode strictly as ASCII and
-            # treat any non-ASCII credential as a failed attempt.
-            try:
-                supplied_code = payload["code"].encode("ascii")
-            except UnicodeEncodeError:
-                supplied_code = b""
-            if not expected_code or not hmac.compare_digest(
-                supplied_code,
-                expected_code.encode("ascii") if expected_code else b"",
-            ):
-                self._send_json(401, {"error": "invalid_pairing_code"})
-                return
-            token = secrets.token_urlsafe(32)
-            self.server._auth_token = token
-            self.server._pairing_code = None
 
-        self._send_json(200, {"paired": True, "token_type": "Bearer", "token": token})
+            self._send_json(200, {"paired": True, "token_type": "Bearer", "token": token})
+            return
+
+        if path == "/v1/jobs":
+            if not self._authorized():
+                self.close_connection = True
+                return
+            payload = self._read_json(MAX_JOB_JSON_BYTES)
+            if payload is None:
+                return
+            try:
+                receptor_bytes, ligand_bytes, settings = _parse_job_request(payload)
+                job = self.server.job_manager.submit(
+                    receptor_bytes,
+                    ligand_bytes,
+                    settings,
+                    timeout_seconds=MAX_JOB_TIMEOUT_SECONDS,
+                )
+            except JobBusyError as exc:
+                self._send_json(409, {"error": "runner_busy", "message": str(exc)})
+                return
+            except (ValueError, TypeError, binascii.Error) as exc:
+                self._send_json(400, {"error": "invalid_job_request", "message": str(exc)})
+                return
+            except OSError as exc:
+                self._send_json(500, {"error": "job_storage_error", "message": str(exc)})
+                return
+            job_id = str(job["job_id"])
+            self._send_json(202, {
+                "job": job,
+                "status_url": f"/v1/jobs/{job_id}",
+                "cancel_url": f"/v1/jobs/{job_id}/cancel",
+            })
+            return
+
+        cleanup_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})/cleanup", path)
+        if cleanup_match:
+            if not self._authorized():
+                self.close_connection = True
+                return
+            if not self._require_empty_body():
+                return
+            try:
+                self._send_json(
+                    200, self.server.job_manager.cleanup(cleanup_match.group(1))
+                )
+            except JobNotFoundError as exc:
+                self._send_json(404, {"error": "job_not_found", "message": str(exc)})
+            except JobConflictError as exc:
+                self._send_json(409, {"error": "job_cannot_be_deleted", "message": str(exc)})
+            except OSError as exc:
+                self._send_json(500, {"error": "job_cleanup_failed", "message": str(exc)})
+            return
+
+        cancel_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})/cancel", path)
+        if cancel_match:
+            if not self._authorized():
+                self.close_connection = True
+                return
+            if not self._require_empty_body():
+                return
+            try:
+                job = self.server.job_manager.cancel(cancel_match.group(1))
+                self._send_json(202, {"job": job})
+            except JobNotFoundError as exc:
+                self._send_json(404, {"error": "job_not_found", "message": str(exc)})
+            except JobConflictError as exc:
+                self._send_json(409, {"error": "job_cannot_be_cancelled", "message": str(exc)})
+            return
+
+        self._send_json(404, {"error": "not_found"})
 
 
 def create_local_server(
@@ -287,12 +523,14 @@ def create_local_server(
     allowed_origin: str = DEFAULT_ALLOWED_ORIGIN,
     port: int = 0,
     pairing_code: str | None = None,
+    job_manager: DockingJobManager | None = None,
 ) -> LocalRunnerHTTPServer:
     """Create (but do not start) a loopback-only API server."""
     return LocalRunnerHTTPServer(
         allowed_origin=allowed_origin,
         port=port,
         pairing_code=pairing_code,
+        job_manager=job_manager,
     )
 
 
@@ -308,7 +546,7 @@ def serve_local_api(
     print(f"Allowed website origin: {server.allowed_origin}")
     print(f"One-time pairing code (valid for {PAIRING_TTL_SECONDS // 60} minutes):")
     print(server.pairing_code_for_display)
-    print("Press Ctrl+C to stop. Scientific job submission is not enabled yet.", flush=True)
+    print("Press Ctrl+C to stop. One local docking job can run at a time.", flush=True)
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:

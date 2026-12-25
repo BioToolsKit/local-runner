@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from biotoolskit_runner.errors import DockingExecutionError, InputValidationError
+from biotoolskit_runner.errors import (
+    DockingCancelledError,
+    DockingExecutionError,
+    InputValidationError,
+)
 from biotoolskit_runner.vina import DockingSettings, parse_affinities, run_vina
 
 
@@ -127,3 +133,68 @@ def test_workdir_must_not_already_exist(tmp_path: Path):
     binary.write_text("mock executable placeholder", encoding="utf-8")
     with pytest.raises(FileExistsError):
         run_vina(receptor, ligand, base_settings(), vina_binary=binary, workdir=existing)
+
+def test_cancellable_vina_terminates_process_and_writes_cancelled_report(tmp_path: Path):
+    receptor = write_pdbqt(tmp_path / "receptor.pdbqt", "N")
+    ligand = write_pdbqt(tmp_path / "ligand.pdbqt", "C")
+    binary = tmp_path / "vina-mock"
+    binary.write_text("mock executable placeholder", encoding="utf-8")
+    job_dir = tmp_path / "job-cancelled"
+    cancel_event = threading.Event()
+
+    class FakeProcess:
+        def __init__(self):
+            self.returncode = None
+            self.terminated = False
+            self.terminate_called = False
+
+        def poll(self):
+            return self.returncode
+
+        def communicate(self, timeout=None):
+            if self.terminated:
+                return "partial Vina output", "terminated"
+            time.sleep(min(timeout or 0.01, 0.01))
+            raise subprocess.TimeoutExpired("vina-mock", timeout)
+
+        def terminate(self):
+            self.terminate_called = True
+            self.terminated = True
+            self.returncode = -15
+
+        def kill(self):
+            self.terminated = True
+            self.returncode = -9
+
+    process = FakeProcess()
+
+    def request_cancel():
+        time.sleep(0.05)
+        cancel_event.set()
+
+    canceller = threading.Thread(target=request_cancel, daemon=True)
+    canceller.start()
+    with patch("biotoolskit_runner.vina.get_vina_version", return_value="AutoDock Vina 1.2.7"), patch(
+        "biotoolskit_runner.vina.subprocess.Popen", return_value=process
+    ) as mocked_popen:
+        with pytest.raises(DockingCancelledError, match="cancelled"):
+            run_vina(
+                receptor,
+                ligand,
+                base_settings(),
+                vina_binary=binary,
+                workdir=job_dir,
+                timeout_seconds=10,
+                cancel_event=cancel_event,
+                job_id="a" * 32,
+            )
+
+    canceller.join(timeout=1)
+    mocked_popen.assert_called_once()
+    assert process.terminate_called is True
+    report = json.loads((job_dir / "run.json").read_text(encoding="utf-8"))
+    assert report["job_id"] == "a" * 32
+    assert report["status"] == "cancelled"
+    assert "cancelled by BioToolsKit" in (job_dir / "vina.log").read_text(encoding="utf-8")
+    assert "Docking cancelled by user" in (job_dir / "runner.log").read_text(encoding="utf-8")
+

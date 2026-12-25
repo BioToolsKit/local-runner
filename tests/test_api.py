@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -11,15 +16,19 @@ from biotoolskit_runner.api import (
     create_local_server,
     validate_allowed_origin,
 )
+from biotoolskit_runner.errors import DockingCancelledError
+from biotoolskit_runner.jobs import DockingJobManager
 
 PAIR_CODE = "test-pairing-secret-which-is-long-enough"
 
 
 @pytest.fixture
-def api_server():
+def api_server(tmp_path):
+    manager = DockingJobManager(root=tmp_path / "jobs")
     server = create_local_server(
         allowed_origin=DEFAULT_ALLOWED_ORIGIN,
         pairing_code=PAIR_CODE,
+        job_manager=manager,
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -62,7 +71,7 @@ def test_health_endpoint_is_read_only_and_sets_exact_cors_origin(api_server):
     assert status == 200
     assert payload["status"] == "ready"
     assert payload["paired"] is False
-    assert payload["job_submission_enabled"] is False
+    assert payload["job_submission_enabled"] is True
     assert headers["Access-Control-Allow-Origin"] == DEFAULT_ALLOWED_ORIGIN
     assert headers["Cache-Control"] == "no-store"
 
@@ -136,9 +145,9 @@ def test_pairing_is_one_time_and_capabilities_require_bearer_token(api_server):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert status == 200
-    assert payload["stage"] == "connectivity_only"
-    assert payload["job_submission_enabled"] is False
-    assert "dock" not in payload["operations"]
+    assert payload["stage"] == "job_execution_v1"
+    assert payload["job_submission_enabled"] is True
+    assert "submit_docking" in payload["operations"]
 
     status, payload, _ = request(api_server, "POST", "/v1/pair", body={"code": PAIR_CODE})
     assert status == 409
@@ -252,4 +261,171 @@ def test_pairing_rejects_unpaired_unicode_surrogate_without_server_error(api_ser
     )
     assert status == 401
     assert payload["error"] == "invalid_pairing_code"
+
+def _pair_token(server):
+    status, payload, _ = request(server, "POST", "/v1/pair", body={"code": PAIR_CODE})
+    assert status == 200
+    return payload["token"]
+
+
+def _pdbqt_bytes(atom_name="C"):
+    return (
+        f"ATOM      1 {atom_name:<4} LIG A   1       1.000   2.000   3.000  1.00  0.00     0.000 C\nEND\n"
+    ).encode("utf-8")
+
+
+def _job_body():
+    return {
+        "receptor_base64": base64.b64encode(_pdbqt_bytes("N")).decode("ascii"),
+        "ligand_base64": base64.b64encode(_pdbqt_bytes("C")).decode("ascii"),
+        "settings": {
+            "center_x": 0.0, "center_y": 0.0, "center_z": 0.0,
+            "size_x": 20.0, "size_y": 20.0, "size_z": 20.0,
+            "cpu": 1, "exhaustiveness": 8, "num_modes": 9,
+        },
+    }
+
+
+def _wait_for_job(server, token, job_id, expected_status, timeout=3):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status, payload, _ = request(
+            server, "GET", f"/v1/jobs/{job_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert status == 200
+        if payload["status"] == expected_status:
+            return payload
+        time.sleep(0.02)
+    raise AssertionError(f"Job did not reach state {expected_status!r}.")
+
+
+def test_job_submission_requires_pairing(api_server):
+    status, payload, _ = request(api_server, "POST", "/v1/jobs", body=_job_body())
+    assert status == 401
+    assert payload["error"] == "pairing_required"
+
+
+def test_job_submission_validates_payload_and_docking_settings(api_server):
+    token = _pair_token(api_server)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    invalid = _job_body()
+    invalid["command"] = "whoami"
+    status, payload, _ = request(api_server, "POST", "/v1/jobs", body=invalid, headers=headers)
+    assert status == 400
+    assert payload["error"] == "invalid_job_request"
+
+    invalid = _job_body()
+    invalid["settings"]["size_x"] = 500
+    status, payload, _ = request(api_server, "POST", "/v1/jobs", body=invalid, headers=headers)
+    assert status == 400
+    assert "dimension" in payload["message"]
+
+
+def test_job_submit_status_and_artifact_download(api_server, tmp_path):
+    token = _pair_token(api_server)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    def fake_run_vina(receptor, ligand, settings, **kwargs):
+        run_directory = Path(kwargs["workdir"])
+        run_directory.mkdir()
+        (run_directory / "docked_poses.pdbqt").write_text("MODEL 1\nENDMDL\n", encoding="utf-8")
+        (run_directory / "vina.log").write_text("mock Vina output\n", encoding="utf-8")
+        (run_directory / "runner.log").write_text("mock runner log\n", encoding="utf-8")
+        (run_directory / "run.json").write_text('{"status":"completed"}', encoding="utf-8")
+        return SimpleNamespace(
+            vina_version="AutoDock Vina 1.2.7",
+            affinities=(),
+            elapsed_seconds=0.1,
+        )
+
+    with patch("biotoolskit_runner.jobs.run_vina", side_effect=fake_run_vina):
+        status, payload, _ = request(api_server, "POST", "/v1/jobs", body=_job_body(), headers=headers)
+        assert status == 202
+        job_id = payload["job"]["job_id"]
+        completed = _wait_for_job(api_server, token, job_id, "completed")
+
+    assert completed["vina_version"] == "AutoDock Vina 1.2.7"
+    assert "docked_poses.pdbqt" in completed["files"]
+
+    connection = http.client.HTTPConnection("127.0.0.1", api_server.server_port, timeout=3)
+    connection.request(
+        "GET", f"/v1/jobs/{job_id}/files/docked_poses.pdbqt",
+        headers={
+            "Origin": DEFAULT_ALLOWED_ORIGIN,
+            "Host": f"127.0.0.1:{api_server.server_port}",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    response = connection.getresponse()
+    content = response.read()
+    response_headers = dict(response.getheaders())
+    connection.close()
+    assert response.status == 200
+    assert content == b"MODEL 1\nENDMDL\n"
+    assert response_headers["Access-Control-Allow-Origin"] == DEFAULT_ALLOWED_ORIGIN
+    assert response_headers["Content-Disposition"] == "attachment; filename=docked_poses.pdbqt"
+
+    job_directory = api_server.job_manager.root / job_id
+    assert job_directory.is_dir()
+    status, payload, _ = request(
+        api_server, "POST", f"/v1/jobs/{job_id}/cleanup", headers=headers
+    )
+    assert status == 200
+    assert payload == {"job_id": job_id, "deleted": True}
+    assert not job_directory.exists()
+
+
+def test_active_job_can_be_cancelled_and_only_one_job_runs(api_server):
+    token = _pair_token(api_server)
+    headers = {"Authorization": f"Bearer {token}"}
+    started = threading.Event()
+
+    def cancellable_fake_run(receptor, ligand, settings, **kwargs):
+        started.set()
+        (Path(kwargs["workdir"])).mkdir()
+        cancel_event = kwargs["cancel_event"]
+        assert cancel_event.wait(3)
+        raise DockingCancelledError("mock cancellation")
+
+    with patch("biotoolskit_runner.jobs.run_vina", side_effect=cancellable_fake_run):
+        status, first, _ = request(api_server, "POST", "/v1/jobs", body=_job_body(), headers=headers)
+        assert status == 202
+        job_id = first["job"]["job_id"]
+        assert started.wait(2)
+
+        status, busy, _ = request(api_server, "POST", "/v1/jobs", body=_job_body(), headers=headers)
+        assert status == 409
+        assert busy["error"] == "runner_busy"
+
+        status, cleanup_busy, _ = request(
+            api_server, "POST", f"/v1/jobs/{job_id}/cleanup", headers=headers
+        )
+        assert status == 409
+        assert cleanup_busy["error"] == "job_cannot_be_deleted"
+
+        status, cancelled, _ = request(
+            api_server, "POST", f"/v1/jobs/{job_id}/cancel", headers=headers
+        )
+        assert status == 202
+        assert cancelled["job"]["status"] == "running"
+        final = _wait_for_job(api_server, token, job_id, "cancelled")
+
+    assert final["status"] == "cancelled"
+    assert final["error"] is None
+
+
+def test_job_status_requires_bearer_token_and_rejects_unknown_id(api_server):
+    status, payload, _ = request(api_server, "GET", "/v1/jobs/" + "a" * 32)
+    assert status == 401
+    assert payload["error"] == "pairing_required"
+
+    token = _pair_token(api_server)
+    status, payload, _ = request(
+        api_server, "GET", "/v1/jobs/" + "a" * 32,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 404
+    assert payload["error"] == "job_not_found"
 

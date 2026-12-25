@@ -2,11 +2,11 @@
 
 A local execution engine for BioToolsKit scientific tools. It prepares
 molecular docking inputs with **Meeko + RDKit** and executes **AutoDock Vina**
-on the visitor's computer. It also includes an opt-in, connectivity-only
-localhost API.
+on the visitor's computer. Its opt-in localhost API supports authenticated,
+bounded docking jobs using prepared receptor and ligand PDBQT files.
 
-The API does not yet accept scientific jobs or connect to the website UI.
-A desktop installer is not included.
+The website currently supports pairing; its full docking-job form is a
+separate frontend milestone. A desktop installer is not included.
 
 ## Current capabilities
 
@@ -303,14 +303,12 @@ or docking sites.
 
 ## Security boundary
 
-The opt-in Local API binds only to 127.0.0.1 and currently exposes health,
-pairing and capability discovery. Exact Origin and Host checks, one-time
-pairing, a process-scoped bearer token, request-size limits and pairing
-rate-limits are implemented. It does not accept scientific jobs, arbitrary
-commands, executable paths, or arbitrary filesystem paths.
-
-Job submission will remain disabled until file validation, per-job isolation,
-resource limits, cancellation and cleanup are implemented and tested.
+The opt-in Local API binds only to 127.0.0.1. It uses exact Origin and Host
+checks, one-time pairing, a process-scoped bearer token, request-size limits,
+pairing rate-limits, bounded PDBQT inputs, generated per-job directories,
+one-active-job scheduling, resource limits, subprocess cancellation, and
+allowlisted result downloads. It never accepts arbitrary commands,
+executable paths, or arbitrary filesystem paths.
 
 ## Development status
 
@@ -322,9 +320,11 @@ resource limits, cancellation and cleanup are implemented and tested.
 - [x] Core and chemistry CI tests
 - [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
 - [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
-- [x] Local API connection and pairing bootstrap (connectivity only)
-- [ ] Local job API and isolated job lifecycle
-- [ ] Website pairing and connection UI
+- [x] Local API connection and one-time pairing
+- [x] Authenticated local docking job API with isolated job directories
+- [x] Job status, cancellation, artifact download and cleanup endpoints
+- [x] Website pairing and connection UI
+- [ ] Website docking-job submission form
 - [x] Windows setup script (CLI bootstrap; not a packaged desktop installer)
 - [ ] Windows desktop installer
 - [ ] Linux and macOS packages
@@ -343,48 +343,71 @@ A project license has not yet been selected. Do not redistribute this project
 as an open-source release until the BioToolsKit maintainers choose and add a
 license. Meeko, RDKit and AutoDock Vina retain their respective licenses.
 
-## Local API (connectivity milestone)
+## Local API and docking jobs
 
 The Local API is an opt-in local service. It binds only to IPv4 loopback
-(\`127.0.0.1\)) and selects an available port by default. It does not listen on
+(127.0.0.1) and selects an available port by default. It does not listen on
 the LAN or the public internet.
 
-Start it from the activated runner environment:
+Start it from the activated runner environment with:
 
-**Windows Command Prompt**
-\`\`\`bat
-biotoolskit-runner serve
-\`\`\`
+    biotoolskit-runner serve
 
 The terminal prints the chosen localhost URL and a one-time pairing code. The
 code expires after five minutes, is accepted once, and is never placed in a URL
 or written to request logs. The browser client must send the exact configured
-website \`Origin\`. The default is \`https://biotoolskit.github.io\`.
+website Origin. The default is https://biotoolskit.github.io.
 
 For local website development, explicitly set the development origin:
 
-\`\`\`bat
-biotoolskit-runner serve --origin http://localhost:5173
-\`\`\`
+    biotoolskit-runner serve --origin http://localhost:5173
 
 The server rejects other origins and Host values, restricts CORS methods and
 headers, limits pairing request bodies, rate-limits pairing attempts, and
 issues a random in-memory bearer token after successful pairing. The token is
 valid only while that runner process is alive. Restarting the runner requires
-pairing again. Use the website's explicit **Connect local runner** action to
-initiate the browser connection; do not probe localhost automatically when a
-page loads.
+pairing again. The website initiates the connection only after a user gesture.
 
 Current endpoints:
-- \`GET /v1/health\` — basic service readiness and pairing state.
-- \`POST /v1/pair\` — exchange the terminal pairing code for a session token.
-- \`GET /v1/capabilities\` — authenticated API stage and enabled operations.
+- GET /v1/health — service readiness and pairing state.
+- POST /v1/pair — exchange the terminal pairing code for a session token.
+- GET /v1/capabilities — authenticated API stage and enabled operations.
+- POST /v1/jobs — submit a local docking job using base64-encoded PDBQT file contents and validated settings.
+- GET /v1/jobs/{job_id} — retrieve job state, affinity rows and available artifact names.
+- POST /v1/jobs/{job_id}/cancel — cancel a queued or running job and terminate its Vina process.
+- GET /v1/jobs/{job_id}/files/{filename} — download an allowlisted artifact after the job reaches a terminal state.
+- POST /v1/jobs/{job_id}/cleanup — delete a completed, failed or cancelled job folder.
 
-**Important:** this milestone is connectivity-only. It does not accept files,
-prepare molecules, submit docking jobs, run shell commands, or expose arbitrary
-filesystem paths. Scientific job submission remains disabled until upload
-validation, per-job directories, resource quotas, cancellation, and cleanup are
-implemented and tested.
+### Job input contract and limits
+
+The job API accepts **prepared receptor and ligand PDBQT text only**. The
+client sends the file contents as base64; it cannot submit local file paths,
+output paths, command-line strings, or executable paths. Each input is limited
+to 8 MiB and the combined inputs to 12 MiB. The JSON request body is limited
+to 24 MiB.
+
+The required settings keys are center_x, center_y, center_z, size_x, size_y,
+and size_z. Optional keys are cpu, exhaustiveness, num_modes, energy_range,
+min_rmsd, and seed. The API validates finite numeric values and bounds: box
+centers within ±1000 Å, each box dimension from 1–50 Å, CPU from 1 to at most
+8 cores (and never above the detected logical CPU count), exhaustiveness 1–32,
+modes 1–20, energy range 0–10, and minimum RMSD 0–5. The runner enforces a
+one-hour maximum execution time and allows only one queued or running job.
+
+Each request receives a generated job ID and its own directory under
+%LOCALAPPDATA%/BioToolsKit/jobs/ on Windows (or the user's BioToolsKit data
+directory on Linux/macOS). The API exposes only the allowlisted pose, log and
+JSON report files. Job status is kept in memory for the lifetime of the runner
+process. While the runner is running, a terminal job can be deleted through its
+cleanup endpoint. If the runner is restarted, older job folders remain on disk
+but their in-memory status records are lost; remove those old folders manually
+from the BioToolsKit jobs directory. Do not restart the runner while a job is
+running.
+
+This API milestone does not yet include a website form for receptor/ligand
+uploads, PDB/SDF preparation, binding-site discovery, or docking-box
+generation. Users must prepare PDBQT files and select a scientifically
+justified Vina box before submitting a job.
 
 Modern Chrome may prompt for Loopback Network Access when an HTTPS website
 connects to \`127.0.0.1\`. That browser permission is separate from BioToolsKit
