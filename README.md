@@ -175,8 +175,8 @@ is connected.
 **Windows Command Prompt (CMD)**
 
 ```bat
-cd /d %USERPROFILE%\\biotoolskit-dock
-call .venv\\Scripts\\activate.bat
+cd /d %USERPROFILE%\biotoolskit-dock
+call .venv\Scripts\activate.bat
 biotoolskit-dock serve
 ```
 
