@@ -91,7 +91,7 @@ This normally resolves to a folder under C:\Users\<your-user>\AppData\Local. It 
 If you prefer to run the commands yourself, use **Command Prompt** (the prompt looks like C:\Users\...>) and run each command on its own line:
 
 ```bat
-cd /d C:\Users\%USERNAME%\local-runner
+cd /d C:\Users\%USERNAME%\biotoolskit-dock
 py -0p
 py -3.11 -m venv .venv
 call .venv\Scripts\activate.bat
