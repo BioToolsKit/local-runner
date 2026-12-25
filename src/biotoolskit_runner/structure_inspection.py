@@ -6,8 +6,9 @@ protonation states, chains, waters, ions, cofactors, or coordinates.
 """
 from __future__ import annotations
 
-import json
 import tempfile
+import base64
+import binascii
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -366,12 +367,14 @@ def inspect_ligand_structure(
             source = Path(temp_dir) / "input.sdf"
             source.write_text(text, encoding="utf-8")
             supplier = Chem.SDMolSupplier(str(source), removeHs=False, sanitize=True)
-            molecules = [molecule for molecule in supplier if molecule is not None]
-        if len(molecules) != 1:
+            parsed_records = list(supplier)
+        if len(parsed_records) != 1 or parsed_records[0] is None:
             raise ValueError(
-                f"SDF inspection requires exactly one valid molecule; found {len(molecules)}."
+                "SDF inspection requires exactly one valid molecule; "
+                f"found {len(parsed_records)} record(s), with "
+                f"{sum(molecule is not None for molecule in parsed_records)} valid."
             )
-        molecule = molecules[0]
+        molecule = parsed_records[0]
     else:
         if not isinstance(smiles, str) or not smiles.strip() or len(smiles) > 8192:
             raise ValueError("SMILES must be a non-empty string of at most 8192 characters.")
@@ -442,6 +445,25 @@ def inspect_ligand_structure(
     }
 
 
+def _decode_base64_field(encoded: Any, label: str) -> bytes:
+    if not isinstance(encoded, str):
+        raise ValueError(f"{label} must be a base64 string.")
+    maximum_encoded = ((MAX_INSPECTION_BYTES + 2) // 3) * 4
+    if len(encoded) > maximum_encoded:
+        raise ValueError(
+            f"{label} exceeds the {MAX_INSPECTION_BYTES // (1024 * 1024)} MiB inspection limit."
+        )
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"{label} is not valid base64.") from exc
+    if len(data) > MAX_INSPECTION_BYTES:
+        raise ValueError(
+            f"{label} exceeds the {MAX_INSPECTION_BYTES // (1024 * 1024)} MiB inspection limit."
+        )
+    return data
+
+
 def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
     """Validate a local inspection request and inspect its submitted structure."""
     if not isinstance(payload, dict):
@@ -458,15 +480,7 @@ def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Protein inspection accepts structure_type, input_format, optional filename, and file_base64.")
         if input_format not in SUPPORTED_RECEPTOR_FORMATS:
             raise ValueError("Protein inspection supports PDB and mmCIF.")
-        import base64
-        import binascii
-        encoded = payload["file_base64"]
-        if not isinstance(encoded, str):
-            raise ValueError("file_base64 must be a base64 string.")
-        try:
-            data = base64.b64decode(encoded, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise ValueError("file_base64 is not valid base64.") from exc
+        data = _decode_base64_field(payload["file_base64"], "file_base64")
         return inspect_protein_structure(data, filename=filename, input_format=input_format)
 
     if structure_type == "ligand":
@@ -474,15 +488,7 @@ def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
             allowed = {"structure_type", "input_format", "filename", "file_base64"}
             if set(payload) - allowed or not {"structure_type", "input_format", "file_base64"}.issubset(payload):
                 raise ValueError("SDF inspection accepts structure_type, input_format, optional filename, and file_base64.")
-            import base64
-            import binascii
-            encoded = payload["file_base64"]
-            if not isinstance(encoded, str):
-                raise ValueError("file_base64 must be a base64 string.")
-            try:
-                data = base64.b64decode(encoded, validate=True)
-            except (binascii.Error, ValueError) as exc:
-                raise ValueError("file_base64 is not valid base64.") from exc
+            data = _decode_base64_field(payload["file_base64"], "file_base64")
             return inspect_ligand_structure(
                 input_format="sdf", filename=filename, data=data
             )
