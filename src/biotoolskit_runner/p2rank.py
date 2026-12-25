@@ -343,14 +343,21 @@ def run_p2rank_prediction(
             bash_root = _to_git_bash_path(root, cygpath)
             bash_source = _to_git_bash_path(source, cygpath)
             bash_out = _to_git_bash_path(outdir, cygpath)
-            # Paths are passed as positional parameters; no user data is interpolated into shell code.
-            script = 'cd "$1" && ./prank predict -f "$2" -o "$3" -export_points 1 -export_points_format csv -pred_max_pockets "$4" -visualizations 0'
-            values = [bash, "-lc", script, "biotoolskit-dock", bash_root, bash_source, bash_out, str(max_pockets)]
-            if profile == "alphafold":
-                values.extend(["-c", "alphafold"])
-            if chains:
-                values.extend(["-chains", chains])
-            command = values
+            # Paths and optional settings are passed as positional parameters;
+            # no user-provided path, chain identifier, or profile is interpolated.
+            script = (
+                'cd "$1" || exit 20; '
+                'args=(predict -f "$2" -o "$3" -export_points 1 '
+                '-export_points_format csv -pred_max_pockets "$4" -visualizations 0); '
+                'if [ "$5" = "alphafold" ]; then args+=(-c alphafold); fi; '
+                'if [ -n "$6" ]; then args+=(-chains "$6"); fi; '
+                './prank "\\${args[@]}"'
+            )
+            command = [
+                bash, "-lc", script, "biotoolskit-dock",
+                bash_root, bash_source, bash_out, str(max_pockets),
+                profile, chains or "",
+            ]
             shell = False
         else:
             prank = root / "prank"
@@ -386,7 +393,7 @@ def run_p2rank_prediction(
             f"P2Rank exited with code {completed.returncode}. {tail}"
         )
     if not prediction_file.is_file():
-        candidates = list(outdir.glob("*_predictions.csv"))
+        candidates = list(outdir.rglob("*_predictions.csv"))
         if len(candidates) == 1:
             prediction_file = candidates[0]
         else:
@@ -394,7 +401,7 @@ def run_p2rank_prediction(
                 "P2Rank finished without a unique pocket-predictions CSV. Inspect the run log."
             )
     if not points_file.is_file():
-        candidates = list(outdir.glob("*_points.csv"))
+        candidates = list(outdir.rglob("*_points.csv"))
         if len(candidates) == 1:
             points_file = candidates[0]
         else:
