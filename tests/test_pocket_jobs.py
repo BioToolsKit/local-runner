@@ -241,7 +241,7 @@ def test_p2rank_251_visualization_points_feed_existing_vina_box_calculation(tmp_
         patch("biotoolskit_runner.pocket_jobs.check_p2rank", return_value={"installed": True}),
         patch("biotoolskit_runner.pocket_jobs.run_p2rank_prediction", side_effect=p2rank_251_output),
     ):
-        submitted = manager.submit(PDB_TEXT.encode(), input_format="pdb", margin=6.0)
+        submitted = manager.submit(PDB_TEXT.encode(), input_format="pdb", margin=6.0, max_pockets=1)
         completed = wait_for(manager, submitted["pocket_prediction_id"])
 
     assert completed["status"] == "completed", completed.get("error")
