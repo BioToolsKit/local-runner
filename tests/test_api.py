@@ -19,6 +19,7 @@ from biotoolskit_runner.api import (
 )
 from biotoolskit_runner.errors import DockingCancelledError
 from biotoolskit_runner.jobs import DockingJobManager
+from biotoolskit_runner.preparation_jobs import PreparationJobManager
 
 PAIR_CODE = "test-pairing-secret-which-is-long-enough"
 
@@ -30,6 +31,7 @@ def api_server(tmp_path):
         allowed_origin=DEFAULT_ALLOWED_ORIGIN,
         pairing_code=PAIR_CODE,
         job_manager=manager,
+        preparation_manager=PreparationJobManager(root=tmp_path / "jobs"),
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -441,3 +443,134 @@ def test_job_status_requires_bearer_token_and_rejects_unknown_id(api_server):
     assert status == 404
     assert payload["error"] == "job_not_found"
 
+
+
+def test_preparation_endpoints_require_pairing(api_server):
+    body = {
+        "structure_type": "receptor",
+        "input_format": "pdb",
+        "file_base64": base64.b64encode(b"ATOM\n").decode("ascii"),
+    }
+    status, payload, _ = request(api_server, "POST", "/v1/preparations", body=body)
+    assert status == 401
+    assert payload["error"] == "pairing_required"
+
+
+def test_capabilities_advertise_supported_preparation_formats(api_server):
+    token = _pair_token(api_server)
+    status, payload, _ = request(
+        api_server,
+        "GET",
+        "/v1/capabilities",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 200
+    assert "prepare_receptor" in payload["operations"]
+    assert "prepare_ligand" in payload["operations"]
+    assert payload["preparation"]["receptor_formats"] == ["pdb"]
+    assert payload["preparation"]["ligand_file_formats"] == ["sdf"]
+    assert payload["preparation"]["ligand_text_formats"] == ["smiles"]
+    assert payload["preparation"]["pocket_prediction"] is False
+
+
+def test_preparation_api_rejects_unsupported_formats_and_extra_fields(api_server):
+    token = _pair_token(api_server)
+    headers = {"Authorization": f"Bearer {token}"}
+    body = {
+        "structure_type": "receptor",
+        "input_format": "mmcif",
+        "file_base64": base64.b64encode(b"data").decode("ascii"),
+    }
+    status, payload, _ = request(api_server, "POST", "/v1/preparations", body=body, headers=headers)
+    assert status == 400
+    assert "PDB files only" in payload["message"]
+
+    body = {
+        "structure_type": "receptor",
+        "input_format": "pdb",
+        "file_base64": base64.b64encode(b"data").decode("ascii"),
+        "path": "C:\\\\Users\\\\someone\\\\secret.pdb",
+    }
+    status, payload, _ = request(api_server, "POST", "/v1/preparations", body=body, headers=headers)
+    assert status == 400
+    assert payload["error"] == "invalid_preparation_request"
+
+
+def test_receptor_preparation_api_job_download_and_cleanup(api_server):
+    token = _pair_token(api_server)
+    headers = {"Authorization": f"Bearer {token}"}
+    pdb_bytes = (
+        b"ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\\n"
+        b"END\\n"
+    )
+
+    def fake_prepare_receptor(input_file, output_file, **kwargs):
+        output = Path(output_file)
+        output.write_text("ATOM receptor\\nEND\\n", encoding="utf-8")
+        report = output.with_suffix(".prepare.json")
+        log = output.with_suffix(".prepare.log")
+        metadata = output.with_name(output.stem + ".meeko.json")
+        report.write_text('{"status":"completed"}', encoding="utf-8")
+        log.write_text("mock receptor preparation", encoding="utf-8")
+        metadata.write_text('{"test":true}', encoding="utf-8")
+        return SimpleNamespace(
+            structure_type="receptor",
+            input_file=str(input_file),
+            output_file=str(output),
+            log_file=str(log),
+            report_file=str(report),
+            metadata_file=str(metadata),
+            meeko_version="0.9.0",
+            preparation_mode="mock parser",
+        )
+
+    body = {
+        "structure_type": "receptor",
+        "input_format": "pdb",
+        "file_base64": base64.b64encode(pdb_bytes).decode("ascii"),
+        "parser": "auto",
+    }
+    with patch("biotoolskit_runner.preparation_jobs.prepare_receptor", side_effect=fake_prepare_receptor):
+        status, payload, _ = request(
+            api_server, "POST", "/v1/preparations", body=body, headers=headers
+        )
+        assert status == 202
+        preparation_id = payload["preparation"]["preparation_id"]
+
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            status, completed, _ = request(
+                api_server, "GET", f"/v1/preparations/{preparation_id}", headers=headers
+            )
+            assert status == 200
+            if completed["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.02)
+
+    assert completed["status"] == "completed"
+    assert "prepared_receptor.pdbqt" in completed["files"]
+
+    connection = http.client.HTTPConnection("127.0.0.1", api_server.server_port, timeout=3)
+    connection.request(
+        "GET",
+        f"/v1/preparations/{preparation_id}/files/prepared_receptor.pdbqt",
+        headers={
+            "Origin": DEFAULT_ALLOWED_ORIGIN,
+            "Host": f"127.0.0.1:{api_server.server_port}",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    response = connection.getresponse()
+    content = response.read()
+    connection.close()
+    assert response.status == 200
+    assert content == b"ATOM receptor\\nEND\\n"
+
+    status, cleaned, _ = request(
+        api_server,
+        "POST",
+        f"/v1/preparations/{preparation_id}/cleanup",
+        headers=headers,
+    )
+    assert status == 200
+    assert cleaned == {"preparation_id": preparation_id, "deleted": True}
