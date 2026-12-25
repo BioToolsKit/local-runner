@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.2
+
+- Normalize whitespace-padded P2Rank CSV headers and values when parsing pocket
+  predictions and filtering downloadable pocket/point CSV artifacts.
+- Add a regression test based on actual P2Rank 2.5.1 pockets.csv and points.csv
+  output, including the resulting Vina search-box calculation.
+
 ## 0.5.1
 
 - Fix P2Rank 2.5.1 invocation by removing unsupported `export_points`,
