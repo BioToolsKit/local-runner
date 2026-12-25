@@ -20,6 +20,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install project and test tools
         run: python -m pip install -e ".[test]"
+      - name: Verify both command names
+        run: |
+          biotoolskit-dock --version
+          biotoolskit-runner --version
       - name: Run core tests
         run: python -m pytest
 

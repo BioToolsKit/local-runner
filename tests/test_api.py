@@ -76,6 +76,7 @@ def test_health_endpoint_is_read_only_and_sets_exact_cors_origin(api_server):
     status, payload, headers = request(api_server, "GET", "/v1/health")
     assert status == 200
     assert payload["status"] == "ready"
+    assert payload["service"] == "BioToolsKit Dock"
     assert payload["paired"] is False
     assert payload["job_submission_enabled"] is True
     assert headers["Access-Control-Allow-Origin"] == DEFAULT_ALLOWED_ORIGIN

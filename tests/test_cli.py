@@ -89,3 +89,8 @@ def test_serve_cli_accepts_explicit_development_origin():
     assert args.command == "serve"
     assert args.origin == "http://localhost:5173"
     assert args.port == 8765
+
+
+def test_dock_command_is_the_primary_cli_name():
+    parser = build_parser()
+    assert parser.prog == "biotoolskit-dock"
