@@ -268,6 +268,9 @@ def inspect_protein_structure(
         total_altloc_atoms += model_altloc
         total_partial_occupancy_atoms += model_partial
 
+    if total_atoms == 0:
+        raise ValueError("The structure contains no atom records.")
+
     warnings: list[str] = []
     if len(models) > 1:
         warnings.append(
