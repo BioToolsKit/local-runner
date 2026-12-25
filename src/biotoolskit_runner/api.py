@@ -29,7 +29,7 @@ from .vina import DockingSettings, _validate_settings
 DEFAULT_ALLOWED_ORIGIN = "https://biotoolskit.github.io"
 MAX_JSON_BYTES = 16 * 1024
 MAX_JOB_JSON_BYTES = 24 * 1024 * 1024
-PAIRING_TTL_SECONDS = 300
+PAIRING_TTL_SECONDS = 600
 MAX_PAIRING_ATTEMPTS = 5
 
 
