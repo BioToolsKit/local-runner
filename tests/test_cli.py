@@ -54,3 +54,20 @@ def test_install_vina_cli_arguments():
     assert args.command == "install-vina"
     assert args.force is True
     assert args.directory is None
+
+
+def test_prepare_receptor_parser_selection_arguments():
+    args = build_parser().parse_args([
+        "prepare-receptor",
+        "--input", "receptor.pdb",
+        "--output", "receptor.pdbqt",
+    ])
+    assert args.parser == "auto"
+
+    args = build_parser().parse_args([
+        "prepare-receptor",
+        "--input", "receptor.pdb",
+        "--output", "receptor.pdbqt",
+        "--parser", "prody",
+    ])
+    assert args.parser == "prody"
