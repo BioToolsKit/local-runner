@@ -111,20 +111,41 @@ def _number(row: dict[str, str], key: str, *, optional: bool = False) -> float |
     return number
 
 
+def _normalized_dict_reader(handle: Any) -> csv.DictReader:
+    """Read CSVs whose fixed-width columns may contain padded names and values."""
+    reader = csv.DictReader(handle)
+    if reader.fieldnames is not None:
+        fieldnames = [name.strip() if name is not None else "" for name in reader.fieldnames]
+        if len(fieldnames) != len(set(fieldnames)):
+            raise ValueError("P2Rank CSV contains duplicate column names after whitespace normalization.")
+        reader.fieldnames = fieldnames
+    return reader
+
+
+def _trim_csv_row(row: dict[str | None, str | None]) -> dict[str, str | None]:
+    """Remove fixed-width padding from CSV cell values."""
+    return {
+        key.strip(): value.strip() if isinstance(value, str) else value
+        for key, value in row.items()
+        if key is not None
+    }
+
+
 def _filter_ranked_csv(path: Path, rank_column: str, allowed_ranks: set[int]) -> None:
     """Keep only the selected pocket ranks in a generated P2Rank CSV artifact."""
     temporary = path.with_name(path.name + ".tmp")
     try:
         with path.open("r", encoding="utf-8-sig", newline="") as source:
-            reader = csv.DictReader(source)
+            reader = _normalized_dict_reader(source)
             if not reader.fieldnames or rank_column not in reader.fieldnames:
                 raise ValueError(f"P2Rank CSV is missing the {rank_column!r} rank column.")
             with temporary.open("w", encoding="utf-8", newline="") as target:
                 writer = csv.DictWriter(target, fieldnames=reader.fieldnames)
                 writer.writeheader()
-                for row in reader:
+                for raw_row in reader:
+                    row = _trim_csv_row(raw_row)
                     try:
-                        rank = int(row[rank_column])
+                        rank = int(row[rank_column] or "")
                     except (TypeError, ValueError):
                         continue
                     if rank in allowed_ranks:
@@ -143,11 +164,12 @@ def _parse_pockets(
 ) -> list[dict[str, Any]]:
     point_bounds: dict[int, dict[str, list[float]]] = {}
     with points_file.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
+        reader = _normalized_dict_reader(handle)
         required = {"x", "y", "z", "pocket"}
         if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
             raise ValueError("P2Rank SAS-points CSV is missing x/y/z/pocket columns.")
-        for row in reader:
+        for raw_row in reader:
+            row = _trim_csv_row(raw_row)
             try:
                 rank = int(row["pocket"])
                 x, y, z = float(row["x"]), float(row["y"]), float(row["z"])
@@ -162,14 +184,15 @@ def _parse_pockets(
 
     pockets: list[dict[str, Any]] = []
     with predictions_file.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
+        reader = _normalized_dict_reader(handle)
         required = {
             "rank", "name", "score", "probability", "center_x", "center_y", "center_z",
             "sas_points", "surf_atoms", "residue_ids",
         }
         if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
             raise ValueError("P2Rank predictions CSV is missing required pocket columns.")
-        for row in reader:
+        for raw_row in reader:
+            row = _trim_csv_row(raw_row)
             try:
                 rank = int(row["rank"])
             except (TypeError, ValueError):
