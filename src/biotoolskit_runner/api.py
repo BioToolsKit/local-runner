@@ -478,12 +478,14 @@ def create_local_server(
     allowed_origin: str = DEFAULT_ALLOWED_ORIGIN,
     port: int = 0,
     pairing_code: str | None = None,
+    job_manager: DockingJobManager | None = None,
 ) -> LocalRunnerHTTPServer:
     """Create (but do not start) a loopback-only API server."""
     return LocalRunnerHTTPServer(
         allowed_origin=allowed_origin,
         port=port,
         pairing_code=pairing_code,
+        job_manager=job_manager,
     )
 
 
@@ -499,7 +501,7 @@ def serve_local_api(
     print(f"Allowed website origin: {server.allowed_origin}")
     print(f"One-time pairing code (valid for {PAIRING_TTL_SECONDS // 60} minutes):")
     print(server.pairing_code_for_display)
-    print("Press Ctrl+C to stop. Scientific job submission is not enabled yet.", flush=True)
+    print("Press Ctrl+C to stop. One local docking job can run at a time.", flush=True)
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
