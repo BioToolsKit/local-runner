@@ -740,7 +740,7 @@ def test_pocket_prediction_api_runs_locally_returns_boxes_and_cleans_up(api_serv
                 break
             time.sleep(0.02)
 
-    assert completed["status"] == "completed"
+    assert completed["status"] == "completed", completed.get("error")
     assert completed["profile"] == "alphafold"
     assert completed["pockets"][0]["rank"] == 1
     assert completed["pockets"][0]["box"]["valid_for_vina"] is True
