@@ -96,7 +96,7 @@ def test_rejects_non_x64_pe_download():
     try:
         vina_installer._validate_windows_x64_pe(bytes(data))
     except ValueError as exc:
-        assert "AMD64 is required" in str(exc)
+        assert "64-bit x86 (AMD64) is required" in str(exc)
     else:
         raise AssertionError("Expected x86 PE rejection")
 
