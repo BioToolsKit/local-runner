@@ -47,3 +47,10 @@ def test_existing_dock_cli_remains_available():
     ])
     assert args.command == "dock"
     assert args.exhaustiveness == 8
+
+
+def test_install_vina_cli_arguments():
+    args = build_parser().parse_args(["install-vina", "--force"])
+    assert args.command == "install-vina"
+    assert args.force is True
+    assert args.directory is None
