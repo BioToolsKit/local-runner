@@ -141,6 +141,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return None
         content_type = self.headers.get("Content-Type", "")
         if content_type.split(";", 1)[0].strip().lower() != "application/json":
+            self.close_connection = True
             self._send_json(415, {"error": "content_type_must_be_application_json"})
             return None
         raw_length = self.headers.get("Content-Length")
@@ -180,7 +181,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
             and separator == " "
             and scheme.lower() == "bearer"
             and bool(supplied)
-            and hmac.compare_digest(supplied, expected or "")
+            and hmac.compare_digest(
+                supplied.encode("utf-8"),
+                (expected or "").encode("utf-8"),
+            )
         )
         if not valid:
             self._send_json(401, {"error": "pairing_required"})
@@ -258,7 +262,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 return
             self.server._pairing_attempts += 1
             expected_code = self.server._pairing_code
-            if not expected_code or not hmac.compare_digest(payload["code"], expected_code):
+            if not expected_code or not hmac.compare_digest(
+                payload["code"].encode("utf-8"),
+                expected_code.encode("utf-8") if expected_code else b"",
+            ):
                 self._send_json(401, {"error": "invalid_pairing_code"})
                 return
             token = secrets.token_urlsafe(32)
