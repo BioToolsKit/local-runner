@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "biotoolskit-local-runner"
-version = "0.4.2"
+version = "0.4.3"
 description = "Local execution engine for BioToolsKit scientific applications"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -35,6 +35,7 @@ chemistry = [
 test = ["pytest>=8.0"]
 
 [project.scripts]
+biotoolskit-dock = "biotoolskit_runner.cli:main"
 biotoolskit-runner = "biotoolskit_runner.cli:main"
 
 [tool.setuptools.packages.find]
