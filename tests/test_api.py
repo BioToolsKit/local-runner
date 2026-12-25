@@ -240,3 +240,16 @@ def test_pair_endpoint_limits_json_body_size(api_server):
     )
     assert status == 413
     assert payload["error"] == "request_body_too_large"
+
+def test_pairing_rejects_unpaired_unicode_surrogate_without_server_error(api_server):
+    # json.dumps(ensure_ascii=True) transports this as a JSON escape. json.loads
+    # recreates the lone surrogate, which must be treated as an invalid code.
+    status, payload, _ = request(
+        api_server,
+        "POST",
+        "/v1/pair",
+        body={"code": "\ud800"},
+    )
+    assert status == 401
+    assert payload["error"] == "invalid_pairing_code"
+\n
