@@ -1,4 +1,4 @@
-name: biotoolskit-runner
+name: biotoolskit-dock
 channels:
   - conda-forge
 dependencies:
