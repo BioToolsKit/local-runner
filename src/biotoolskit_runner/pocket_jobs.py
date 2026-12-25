@@ -315,7 +315,7 @@ class PocketJobManager:
             shutil.copy2(points, points_target)
             log_target.write_text(Path(log_text).read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
             artifacts = [
-                ("residues.csv", next(iter((job_dir / "p2rank-output").glob("*_residues.csv")), None)),
+                ("residues.csv", next(iter((job_dir / "p2rank-output").rglob("*_residues.csv")), None)),
             ]
             for filename, source in artifacts:
                 if source is not None and source.is_file() and source.stat().st_size <= MAX_POCKET_ARTIFACT_BYTES:
@@ -336,6 +336,10 @@ class PocketJobManager:
             with self._lock:
                 job.status = "completed"
         except (P2RankExecutionError, P2RankNotInstalledError) as exc:
+            diagnostic = job.directory / "p2rank-output" / "run.log"
+            if diagnostic.is_file() and diagnostic.stat().st_size <= MAX_POCKET_ARTIFACT_BYTES:
+                shutil.copy2(diagnostic, job.directory / "run.log")
+                job.files = ["run.log"]
             with self._lock:
                 job.status = "failed"
                 job.error = str(exc)[:2000]
