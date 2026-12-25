@@ -1,49 +1,64 @@
 # Local Runner architecture
 
-## Milestone 1 (current)
+## Current milestone (v0.2.0)
 
-A command-line wrapper runs a locally installed AutoDock Vina executable using
-prepared receptor and ligand PDBQT files. Each run receives a new output folder
-containing the docked poses, Vina log, runner log and a JSON report.
+The local CLI now contains three scientific stages:
 
-The runner:
-- validates required input files and basic docking parameters;
-- invokes Vina with an argument list (shell=False), never a shell command string;
-- enforces a configurable timeout;
-- records stdout, stderr, exit code, elapsed time, input SHA-256 hashes and settings;
-- parses the affinity table when present;
-- does not upload files or open a network port.
+1. **Receptor preparation:** Meeko reads a PDB receptor using its RDKit parser
+   and writes a rigid receptor PDBQT plus Meeko's receptor JSON.
+2. **Ligand preparation:** RDKit reads one SDF molecule or parses a SMILES
+   string, ensures a 3D conformer and explicit hydrogens, and optionally
+   minimizes the geometry with MMFF94s or UFF. Meeko writes ligand PDBQT.
+3. **Docking:** AutoDock Vina runs against the prepared PDBQT files and a
+   user-defined binding box.
 
-## Milestone 2
+External tools are called with argument arrays and `shell=False`. Every
+preparation step writes a log and JSON report. Existing output files are not
+overwritten.
 
-Add receptor and ligand preparation. The planned command-line integration is
-Meeko (mk_prepare_receptor.py, mk_prepare_ligand.py) and RDKit. Preparation
-settings, protonation assumptions, water/cofactor handling and metal handling
-must be exposed and documented rather than silently guessed.
+## Scientific assumptions that remain explicit
 
-## Milestone 3
+- No pH-based protonation, tautomer enumeration or charge prediction is done.
+- The input representation's formal charge and stereochemistry are retained.
+- SDF must contain exactly one molecule per file.
+- 2D/no-coordinate ligand structures receive an RDKit ETKDGv3 conformer.
+- RDKit MMFF94s is preferred for ligand minimization; UFF is used when MMFF
+  parameters are unavailable. The minimization is not a substitute for
+  protonation-state selection or a full molecular mechanics workflow.
+- Meeko receptor preparation does not automatically decide which waters,
+  ions, cofactors, alternate locations or unresolved residues are scientifically
+  appropriate. Users must inspect the receptor, Meeko JSON and logs.
+- No binding-site prediction is performed; users provide a validated Vina box.
+- The current receptor command emits a rigid receptor. Flexible side-chain
+  selection and specialized metal/cofactor treatment are future work.
 
-Add a local HTTP API and job manager. Security requirements before enabling it:
-- bind only to 127.0.0.1;
+## Local API milestone (planned)
+
+Add a local HTTP API and job manager only after a security review. Requirements:
+
+- bind only to `127.0.0.1`;
 - choose an available random port and create a short-lived pairing secret;
-- require explicit pairing initiated by the user;
-- validate the exact allowed website origin and use the browser's local-network
-  permission flow where supported;
+- require explicit user pairing initiated by the website;
+- validate the exact allowed website origin and handle browser Local Network
+  Access permission where supported;
 - reject arbitrary command execution and arbitrary filesystem paths;
-- expose only allow-listed operations and job-scoped files;
+- expose only allow-listed preparation and docking operations;
 - limit upload sizes, job concurrency, CPU allocation and runtime;
-- use per-job working directories and safe generated filenames;
+- use job-scoped working directories and safe generated filenames;
 - provide cancellation and cleanup;
-- never expose the pairing secret through page markup, URL query strings or logs.
+- never expose pairing credentials in page markup, URL query strings or logs.
 
-## Milestone 4
+## Desktop packaging milestone (planned)
 
-Package signed/reproducible Windows, Linux and macOS distributions. Add an
-installer/update mechanism only after the local API security review.
+Package reproducible Windows, Linux and macOS builds. Install or locate Vina
+separately, verify its version and architecture, and present clear dependency
+diagnostics. Add signing/update mechanisms only when the distribution process
+is ready.
 
-## Important scope boundary
+## Scientific validation milestone (planned)
 
-This project does not currently accept PDB, SDF, MOL2 or SMILES as docking
-inputs. It only runs Vina on prepared PDBQT inputs. Preparation support is a
-separate milestone because protonation, missing atoms, cofactors, disulfides,
-metal centres and ligand stereochemistry require explicit scientific choices.
+Before calling this production-ready, validate a complete PDB + SDF/SMILES →
+PDBQT → Vina workflow with a curated receptor/co-crystallized ligand example.
+Compare preparation and docking output against the corresponding official
+Meeko/Vina tutorial. Document expected atom handling, box coordinates, scoring
+and limitations.
