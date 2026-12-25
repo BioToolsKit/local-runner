@@ -134,3 +134,77 @@ def test_active_preparation_cannot_be_cleaned_up(tmp_path: Path):
             manager.cleanup(job["preparation_id"])
         release.set()
         wait_for(manager, job["preparation_id"])
+
+
+def test_ligand_sdf_preparation_job_records_normalized_structure(tmp_path: Path):
+    manager = PreparationJobManager(root=tmp_path / "jobs")
+    sdf = b"ethanol test sdf\n  RDKit\n\n  0  0  0  0  0  0            999 V2000\nM  END\n$$$$\n"
+
+    def fake_prepare(input_file, output_file, **kwargs):
+        output = Path(output_file)
+        output.write_text("ATOM ligand\nEND\n", encoding="utf-8")
+        normalized = output.with_name(output.stem + ".normalized.sdf")
+        report = output.with_suffix(".prepare.json")
+        log = output.with_suffix(".prepare.log")
+        normalized.write_text("normalized SDF", encoding="utf-8")
+        report.write_text('{"status":"completed"}', encoding="utf-8")
+        log.write_text("mock ligand log", encoding="utf-8")
+        return SimpleNamespace(
+            structure_type="ligand",
+            input_file=str(input_file),
+            output_file=str(output),
+            log_file=str(log),
+            report_file=str(report),
+            metadata_file=None,
+            meeko_version="0.9.0",
+            preparation_mode=None,
+        )
+
+    with patch("biotoolskit_runner.preparation_jobs.prepare_ligand_from_sdf", side_effect=fake_prepare) as mocked:
+        job = manager.submit_ligand_sdf(sdf, seed=77, optimize=False)
+        completed = wait_for(manager, job["preparation_id"])
+
+    assert completed["status"] == "completed"
+    assert completed["input_format"] == "SDF"
+    assert "prepared_ligand.pdbqt" in completed["files"]
+    assert "prepared_ligand.normalized.sdf" in completed["files"]
+    assert mocked.call_args.kwargs["seed"] == 77
+    assert mocked.call_args.kwargs["optimize"] is False
+
+
+def test_ligand_smiles_preparation_job_validates_and_runs(tmp_path: Path):
+    manager = PreparationJobManager(root=tmp_path / "jobs")
+
+    def fake_prepare(smiles, output_file, **kwargs):
+        output = Path(output_file)
+        output.write_text("ATOM ligand\nEND\n", encoding="utf-8")
+        report = output.with_suffix(".prepare.json")
+        log = output.with_suffix(".prepare.log")
+        normalized = output.with_name(output.stem + ".normalized.sdf")
+        report.write_text('{"status":"completed"}', encoding="utf-8")
+        log.write_text("mock ligand log", encoding="utf-8")
+        normalized.write_text("normalized SDF", encoding="utf-8")
+        return SimpleNamespace(
+            structure_type="ligand",
+            input_file=str(normalized),
+            output_file=str(output),
+            log_file=str(log),
+            report_file=str(report),
+            metadata_file=None,
+            meeko_version="0.9.0",
+            preparation_mode=None,
+        )
+
+    with patch("biotoolskit_runner.preparation_jobs.prepare_ligand_from_smiles", side_effect=fake_prepare) as mocked:
+        job = manager.submit_ligand_smiles("CCO", name="ethanol", seed=9)
+        completed = wait_for(manager, job["preparation_id"])
+
+    assert completed["status"] == "completed"
+    assert completed["input_format"] == "SMILES"
+    assert mocked.call_args.args[0] == "CCO"
+    assert mocked.call_args.kwargs["name"] == "ethanol"
+
+    with pytest.raises(ValueError, match="SMILES string cannot be empty"):
+        manager.submit_ligand_smiles("")
+    with pytest.raises(ValueError, match="Conformer seed"):
+        manager.submit_ligand_smiles("CCO", seed=0)
