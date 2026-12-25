@@ -513,7 +513,6 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "paired": paired,
                 "job_submission_enabled": True,
                 "preparation_submission_enabled": True,
-                "pocket_prediction_enabled": _p2rank_capability()["installed"],
             })
             return
         if path == "/v1/capabilities":
