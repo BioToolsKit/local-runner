@@ -196,7 +196,7 @@ def install_vina(
         with tempfile.NamedTemporaryFile(
             mode="wb",
             prefix="vina-",
-            suffix=".download",
+            suffix=".exe",
             dir=destination_dir,
             delete=False,
         ) as handle:
