@@ -784,6 +784,7 @@ def test_structure_inspection_endpoint_requires_pairing(api_server):
 
 
 def test_structure_inspection_endpoint_inspects_ligand_smiles_locally(api_server):
+    pytest.importorskip("rdkit")
     token = _pair_token(api_server)
     status, payload, _ = request(
         api_server,
@@ -806,6 +807,7 @@ def test_structure_inspection_endpoint_inspects_ligand_smiles_locally(api_server
 
 
 def test_structure_inspection_endpoint_inspects_original_pdb_without_modifying_it(api_server):
+    pytest.importorskip("gemmi")
     token = _pair_token(api_server)
     pdb = (
         "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N  \n"
