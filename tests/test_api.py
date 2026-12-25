@@ -632,3 +632,138 @@ def test_ligand_sdf_preparation_api_returns_prepared_pdbqt_and_report(api_server
     assert completed["status"] == "completed"
     assert completed["result"]["output_file"] == "prepared_ligand.pdbqt"
     assert "prepared_ligand.normalized.sdf" in completed["files"]
+
+
+def test_pocket_prediction_endpoint_requires_pairing(api_server):
+    body = {
+        "input_format": "pdb",
+        "file_base64": base64.b64encode(b"ATOM test\\n").decode("ascii"),
+    }
+    status, payload, _ = request(api_server, "POST", "/v1/pockets", body=body)
+    assert status == 401
+    assert payload["error"] == "pairing_required"
+
+
+def test_capabilities_advertise_optional_local_p2rank(monkeypatch, api_server):
+    monkeypatch.setattr(
+        "biotoolskit_runner.api._p2rank_capability",
+        lambda: {"installed": True, "version": "2.5.1", "java_major": 17, "directory": "local"},
+    )
+    token = _pair_token(api_server)
+    status, payload, _ = request(
+        api_server,
+        "GET",
+        "/v1/capabilities",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 200
+    assert payload["stage"] == "job_execution_v1"
+    assert payload["pocket_prediction_enabled"] is True
+    assert payload["pocket_prediction"]["version"] == "2.5.1"
+    assert "predict_pockets" in payload["operations"]
+
+
+def test_pocket_prediction_api_rejects_unsupported_formats_and_extra_paths(api_server):
+    token = _pair_token(api_server)
+    headers = {"Authorization": f"Bearer {token}"}
+    body = {
+        "input_format": "bcif",
+        "file_base64": base64.b64encode(b"not used").decode("ascii"),
+    }
+    status, payload, _ = request(api_server, "POST", "/v1/pockets", body=body, headers=headers)
+    assert status == 400
+    assert "PDB or mmCIF" in payload["message"]
+
+    body = {
+        "input_format": "pdb",
+        "file_base64": base64.b64encode(b"ATOM test\\n").decode("ascii"),
+        "path": "C:\\\\Users\\\\private\\\\protein.pdb",
+    }
+    status, payload, _ = request(api_server, "POST", "/v1/pockets", body=body, headers=headers)
+    assert status == 400
+    assert payload["error"] == "invalid_pocket_request"
+
+
+def test_pocket_prediction_api_runs_locally_returns_boxes_and_cleans_up(api_server):
+    token = _pair_token(api_server)
+    headers = {"Authorization": f"Bearer {token}"}
+    pdb_bytes = (
+        b"ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\\n"
+        b"END\\n"
+    )
+    predictions_text = (
+        "name,rank,score,probability,sas_points,surf_atoms,center_x,center_y,center_z,residue_ids,surf_atom_ids\\n"
+        "pocket1,1,8.4,0.82,100,25,10,20,30,A_10 A_11,1 2\\n"
+    )
+    points_text = (
+        "x,y,z,score,pocket\\n"
+        "4,14,24,0.9,1\\n"
+        "16,26,36,0.7,1\\n"
+    )
+
+    def fake_p2rank(input_file, output_directory, **kwargs):
+        output = Path(output_directory)
+        output.mkdir(parents=True, exist_ok=True)
+        predictions = output / f"{Path(input_file).name}_predictions.csv"
+        points = output / f"{Path(input_file).name}_points.csv"
+        log = output / "run.log"
+        predictions.write_text(predictions_text, encoding="utf-8")
+        points.write_text(points_text, encoding="utf-8")
+        log.write_text("mock P2Rank run", encoding="utf-8")
+        return predictions, points, str(log)
+
+    body = {
+        "input_format": "pdb",
+        "file_base64": base64.b64encode(pdb_bytes).decode("ascii"),
+        "profile": "alphafold",
+        "chains": "A",
+        "max_pockets": 8,
+        "margin": 6.0,
+    }
+    with (
+        patch("biotoolskit_runner.pocket_jobs.check_p2rank", return_value={"installed": True}),
+        patch("biotoolskit_runner.pocket_jobs.run_p2rank_prediction", side_effect=fake_p2rank),
+    ):
+        status, payload, _ = request(
+            api_server, "POST", "/v1/pockets", body=body, headers=headers
+        )
+        assert status == 202
+        pocket_id = payload["pocket_prediction"]["pocket_prediction_id"]
+
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            status, completed, _ = request(
+                api_server, "GET", f"/v1/pockets/{pocket_id}", headers=headers
+            )
+            assert status == 200
+            if completed["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.02)
+
+    assert completed["status"] == "completed"
+    assert completed["profile"] == "alphafold"
+    assert completed["pockets"][0]["rank"] == 1
+    assert completed["pockets"][0]["box"]["valid_for_vina"] is True
+    assert completed["pockets"][0]["box"]["size_x"] == 24.0
+
+    connection = http.client.HTTPConnection("127.0.0.1", api_server.server_port, timeout=3)
+    connection.request(
+        "GET",
+        f"/v1/pockets/{pocket_id}/files/pockets.csv",
+        headers={
+            "Origin": DEFAULT_ALLOWED_ORIGIN,
+            "Host": f"127.0.0.1:{api_server.server_port}",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    response = connection.getresponse()
+    content = response.read()
+    connection.close()
+    assert response.status == 200
+    assert b"pocket1" in content
+
+    status, cleaned, _ = request(
+        api_server, "POST", f"/v1/pockets/{pocket_id}/cleanup", headers=headers
+    )
+    assert status == 200
+    assert cleaned == {"pocket_prediction_id": pocket_id, "deleted": True}
