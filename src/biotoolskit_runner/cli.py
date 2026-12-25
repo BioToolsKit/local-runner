@@ -63,6 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     prepare_rec.add_argument("--input", required=True, type=Path, help="Receptor PDB file.")
     prepare_rec.add_argument("--output", required=True, type=Path, help="Output receptor PDBQT file.")
+    prepare_rec.add_argument(
+        "--parser",
+        choices=("auto", "rdkit", "prody"),
+        default="auto",
+        help="Receptor parser: auto tries RDKit then bundled ProDy; or select one explicitly.",
+    )
     prepare_rec.add_argument("--meeko-bin", help="Optional path to mk_prepare_receptor.py.")
     prepare_rec.add_argument("--timeout", type=int, default=900)
 
@@ -142,8 +148,10 @@ def main(argv: list[str] | None = None) -> int:
                 args.output,
                 meeko_binary=args.meeko_bin,
                 timeout_seconds=args.timeout,
+                parser=args.parser,
             )
             print("Receptor preparation completed.")
+            print(f"Parser:   {result.preparation_mode}")
             print(f"PDBQT:    {result.output_file}")
             print(f"Metadata: {result.metadata_file or 'not generated'}")
             print(f"Report:   {result.report_file}")
