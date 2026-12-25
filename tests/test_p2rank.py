@@ -28,8 +28,8 @@ def test_installed_p2rank_requires_version_marker_and_java(tmp_path: Path):
     (tmp_path / "prank").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (tmp_path / ".biotoolskit-p2rank-version").write_text("2.5.1\n", encoding="utf-8")
     with (
-        patch("biotoolskit.p2rank._java_info", return_value=(21, "java version 21")),
-        patch("biotoolskit.p2rank._find_git_bash", return_value=None),
+        patch("biotoolskit_runner.p2rank._java_info", return_value=(21, "java version 21")),
+        patch("biotoolskit_runner.p2rank._find_git_bash", return_value=None),
     ):
         if p2rank.os.name == "nt":
             with pytest.raises(p2rank.P2RankNotInstalledError, match="Git Bash"):
