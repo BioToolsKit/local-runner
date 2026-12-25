@@ -316,7 +316,8 @@ and tested.
 - [x] SMILES-to-3D ligand generation with RDKit + Meeko
 - [x] Reports and logs for preparation and docking
 - [x] Core and chemistry CI tests
-- [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery\n- [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
+- [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
+- [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
 - [ ] Local job API
 - [ ] Website pairing and connection UI
 - [x] Windows setup script (CLI bootstrap; not a packaged desktop installer)
