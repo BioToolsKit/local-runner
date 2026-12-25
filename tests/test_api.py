@@ -367,6 +367,15 @@ def test_job_submit_status_and_artifact_download(api_server, tmp_path):
     assert response_headers["Access-Control-Allow-Origin"] == DEFAULT_ALLOWED_ORIGIN
     assert response_headers["Content-Disposition"] == "attachment; filename=docked_poses.pdbqt"
 
+    job_directory = api_server.job_manager.root / job_id
+    assert job_directory.is_dir()
+    status, payload, _ = request(
+        api_server, "POST", f"/v1/jobs/{job_id}/cleanup", headers=headers
+    )
+    assert status == 200
+    assert payload == {"job_id": job_id, "deleted": True}
+    assert not job_directory.exists()
+
 
 def test_active_job_can_be_cancelled_and_only_one_job_runs(api_server):
     token = _pair_token(api_server)
@@ -389,6 +398,12 @@ def test_active_job_can_be_cancelled_and_only_one_job_runs(api_server):
         status, busy, _ = request(api_server, "POST", "/v1/jobs", body=_job_body(), headers=headers)
         assert status == 409
         assert busy["error"] == "runner_busy"
+
+        status, cleanup_busy, _ = request(
+            api_server, "POST", f"/v1/jobs/{job_id}/cleanup", headers=headers
+        )
+        assert status == 409
+        assert cleanup_busy["error"] == "job_cannot_be_deleted"
 
         status, cancelled, _ = request(
             api_server, "POST", f"/v1/jobs/{job_id}/cancel", headers=headers
