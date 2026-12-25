@@ -5,8 +5,7 @@ molecular docking inputs with **Meeko + RDKit** and executes **AutoDock Vina**
 on the visitor's computer. Its opt-in localhost API supports authenticated,
 bounded docking jobs using prepared receptor and ligand PDBQT files.
 
-The website currently supports pairing; its full docking-job form is a
-separate frontend milestone. The preferred Windows/Linux/macOS command is `biotoolskit-dock`. The old
+The BioToolsKit Dock API powers the single-page Molecular Docking Studio on the BioToolsKit website. The preferred Windows/Linux/macOS command is `biotoolskit-dock`. The old
 `biotoolskit-runner` command remains installed as a compatibility alias for
 existing scripts. The GitHub repository path remains
 `BioToolsKit/local-runner` so current clone URLs continue to work.
