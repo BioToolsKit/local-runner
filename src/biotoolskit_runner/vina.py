@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -152,7 +153,7 @@ def resolve_vina_binary(binary: str | Path | None = None) -> str:
     found = shutil.which("vina")
     if found:
         return str(Path(found).resolve())
-    if os.name == "nt":
+    if platform.system() == "Windows":
         from .vina_installer import default_vina_path
 
         managed_binary = default_vina_path()
