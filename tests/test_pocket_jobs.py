@@ -1,0 +1,204 @@
+from __future__ import annotations
+
+import csv
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from biotoolskit_runner.pocket_jobs import (
+    PocketArtifactNotFoundError,
+    PocketConflictError,
+    PocketJobManager,
+)
+
+
+PDB_TEXT = (
+    "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\n"
+    "END\n"
+)
+
+PREDICTIONS = (
+    "name,rank,score,probability,sas_points,surf_atoms,center_x,center_y,center_z,residue_ids,surf_atom_ids\n"
+    "pocket1,1,8.4,0.82,100,25,10,20,30,A_10 A_11,1 2\n"
+    "pocket2,2,5.2,0.41,50,15,-5,2,4,A_20,3 4\n"
+)
+
+POINTS = (
+    "x,y,z,score,pocket\n"
+    "4,14,24,0.9,1\n"
+    "16,26,36,0.7,1\n"
+    "-9,-3,-1,0.8,2\n"
+    "-1,7,9,0.6,2\n"
+)
+
+
+def wait_for(manager: PocketJobManager, job_id: str, timeout: float = 3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = manager.get(job_id)
+        if job["status"] in {"completed", "failed"}:
+            return job
+        time.sleep(0.01)
+    raise AssertionError("P2Rank task did not reach a terminal state.")
+
+
+def fake_p2rank(input_file, output_directory, **kwargs):
+    output = Path(output_directory)
+    output.mkdir(parents=True, exist_ok=True)
+    predictions = output / f"{Path(input_file).name}_predictions.csv"
+    points = output / f"{Path(input_file).name}_points.csv"
+    log = output / "run.log"
+    predictions.write_text(PREDICTIONS, encoding="utf-8")
+    points.write_text(POINTS, encoding="utf-8")
+    log.write_text("mock P2Rank output", encoding="utf-8")
+    return predictions, points, str(log)
+
+
+def ligand_pdbqt(longest_dimension: float = 6.0) -> bytes:
+    second_x = longest_dimension
+    return (
+        "ATOM      1  C1  LIG A   1       0.000   0.000   0.000  1.00  0.00     0.000 C\n"
+        f"ATOM      2  C2  LIG A   1      {second_x:6.3f}   0.000   0.000  1.00  0.00     0.000 C\n"
+        "ENDROOT\n"
+    ).encode("ascii")
+
+
+def test_p2rank_predicts_ranked_pockets_and_ligand_aware_vina_boxes(tmp_path: Path):
+    manager = PocketJobManager(root=tmp_path / "jobs")
+    with (
+        patch("biotoolskit_runner.pocket_jobs.check_p2rank", return_value={"installed": True}),
+        patch("biotoolskit_runner.pocket_jobs.run_p2rank_prediction", side_effect=fake_p2rank) as mocked,
+    ):
+        submitted = manager.submit(
+            PDB_TEXT.encode(),
+            input_format="pdb",
+            profile="default",
+            max_pockets=8,
+            ligand_pdbqt=ligand_pdbqt(6.0),
+        )
+        completed = wait_for(manager, submitted["pocket_prediction_id"])
+
+    assert completed["status"] == "completed"
+    assert completed["profile"] == "default"
+    assert len(completed["pockets"]) == 2
+    top = completed["pockets"][0]
+    assert top["rank"] == 1
+    assert top["score"] == 8.4
+    assert top["probability"] == 0.82
+    assert top["residues"] == ["A_10", "A_11"]
+    # SAS point bounds are 12 Å on each axis; ligand longest dimension is
+    # 6 Å, so the minimum margin is max(4, 6/2) = 4 Å.
+    assert top["box"]["center_x"] == 10.0
+    assert top["box"]["center_y"] == 20.0
+    assert top["box"]["center_z"] == 30.0
+    assert top["box"]["size_x"] == 20.0
+    assert top["box"]["size_y"] == 20.0
+    assert top["box"]["size_z"] == 20.0
+    assert top["box"]["margin_angstrom"] == 4.0
+    assert top["box"]["margin_source"] == "half_ligand_longest_dimension"
+    assert top["box"]["valid_for_vina"] is True
+    assert "pockets.csv" in completed["files"]
+    assert "points.csv" in completed["files"]
+    assert "run.log" in completed["files"]
+    mocked.assert_called_once()
+    assert mocked.call_args.kwargs["profile"] == "default"
+    assert mocked.call_args.kwargs["max_pockets"] == 8
+
+
+def test_p2rank_uses_explicit_margin_when_no_ligand_is_supplied(tmp_path: Path):
+    manager = PocketJobManager(root=tmp_path / "jobs")
+    with (
+        patch("biotoolskit_runner.pocket_jobs.check_p2rank", return_value={"installed": True}),
+        patch("biotoolskit_runner.pocket_jobs.run_p2rank_prediction", side_effect=fake_p2rank),
+    ):
+        submitted = manager.submit(PDB_TEXT.encode(), input_format="pdb", margin=7.0)
+        completed = wait_for(manager, submitted["pocket_prediction_id"])
+    assert completed["status"] == "completed"
+    assert completed["margin_angstrom"] == 7.0
+    assert completed["margin_source"] == "user_default"
+    assert completed["pockets"][0]["box"]["size_x"] == 26.0
+
+
+def test_p2rank_marks_boxes_larger_than_vina_limit_as_unusable(tmp_path: Path):
+    manager = PocketJobManager(root=tmp_path / "jobs")
+
+    def large_points(input_file, output_directory, **kwargs):
+        output = Path(output_directory)
+        output.mkdir(parents=True, exist_ok=True)
+        predictions = output / f"{Path(input_file).name}_predictions.csv"
+        points = output / f"{Path(input_file).name}_points.csv"
+        log = output / "run.log"
+        predictions.write_text(PREDICTIONS.splitlines()[0] + "\n" + PREDICTIONS.splitlines()[1] + "\n", encoding="utf-8")
+        points.write_text(
+            "x,y,z,score,pocket\n0,0,0,0.8,1\n45,45,45,0.7,1\n",
+            encoding="utf-8",
+        )
+        log.write_text("mock", encoding="utf-8")
+        return predictions, points, str(log)
+
+    with (
+        patch("biotoolskit_runner.pocket_jobs.check_p2rank", return_value={"installed": True}),
+        patch("biotoolskit_runner.pocket_jobs.run_p2rank_prediction", side_effect=large_points),
+    ):
+        submitted = manager.submit(PDB_TEXT.encode(), input_format="pdb", margin=6.0)
+        completed = wait_for(manager, submitted["pocket_prediction_id"])
+
+    assert completed["status"] == "completed"
+    assert completed["pockets"][0]["box"]["valid_for_vina"] is False
+    assert "50 Å" in completed["pockets"][0]["box"]["reason"]
+
+
+def test_p2rank_rejects_invalid_input_and_chain_settings(tmp_path: Path):
+    manager = PocketJobManager(root=tmp_path / "jobs")
+    with pytest.raises(ValueError, match="PDB"):
+        manager.submit(b"HEADER test\n", input_format="pdb")
+    with pytest.raises(ValueError, match="PDB or mmCIF"):
+        manager.submit(PDB_TEXT.encode(), input_format="bcif")
+    with pytest.raises(ValueError, match="chain IDs"):
+        manager.submit(PDB_TEXT.encode(), input_format="pdb", chains="../bad")
+    with pytest.raises(ValueError, match="between 2 and 15"):
+        manager.submit(PDB_TEXT.encode(), input_format="pdb", margin=1.0)
+
+
+def test_completed_p2rank_job_can_be_downloaded_and_deleted(tmp_path: Path):
+    manager = PocketJobManager(root=tmp_path / "jobs")
+    with (
+        patch("biotoolskit_runner.pocket_jobs.check_p2rank", return_value={"installed": True}),
+        patch("biotoolskit_runner.pocket_jobs.run_p2rank_prediction", side_effect=fake_p2rank),
+    ):
+        submitted = manager.submit(PDB_TEXT.encode(), input_format="pdb")
+        completed = wait_for(manager, submitted["pocket_prediction_id"])
+
+    path, filename = manager.artifact(completed["pocket_prediction_id"], "pockets.csv")
+    assert filename == "pockets.csv"
+    assert path.is_file()
+    with pytest.raises(PocketArtifactNotFoundError):
+        manager.artifact(completed["pocket_prediction_id"], "../secret.txt")
+    assert manager.cleanup(completed["pocket_prediction_id"])["deleted"] is True
+
+
+def test_active_p2rank_job_cannot_be_deleted_or_submitted_twice(tmp_path: Path):
+    manager = PocketJobManager(root=tmp_path / "jobs")
+    import threading
+    entered = threading.Event()
+    release = threading.Event()
+
+    def waiting_p2rank(input_file, output_directory, **kwargs):
+        entered.set()
+        release.wait(2)
+        return fake_p2rank(input_file, output_directory, **kwargs)
+
+    with (
+        patch("biotoolskit_runner.pocket_jobs.check_p2rank", return_value={"installed": True}),
+        patch("biotoolskit_runner.pocket_jobs.run_p2rank_prediction", side_effect=waiting_p2rank),
+    ):
+        first = manager.submit(PDB_TEXT.encode(), input_format="pdb")
+        assert entered.wait(1)
+        with pytest.raises(Exception):
+            manager.submit(PDB_TEXT.encode(), input_format="pdb")
+        with pytest.raises(PocketConflictError):
+            manager.cleanup(first["pocket_prediction_id"])
+        release.set()
+        assert wait_for(manager, first["pocket_prediction_id"])["status"] == "completed"
