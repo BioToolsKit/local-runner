@@ -688,17 +688,17 @@ def test_pocket_prediction_api_runs_locally_returns_boxes_and_cleans_up(api_serv
     token = _pair_token(api_server)
     headers = {"Authorization": f"Bearer {token}"}
     pdb_bytes = (
-        b"ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\\n"
-        b"END\\n"
+        b"ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\n"
+        b"END\n"
     )
     predictions_text = (
-        "name,rank,score,probability,sas_points,surf_atoms,center_x,center_y,center_z,residue_ids,surf_atom_ids\\n"
-        "pocket1,1,8.4,0.82,100,25,10,20,30,A_10 A_11,1 2\\n"
+        "name,rank,score,probability,sas_points,surf_atoms,center_x,center_y,center_z,residue_ids,surf_atom_ids\n"
+        "pocket1,1,8.4,0.82,100,25,10,20,30,A_10 A_11,1 2\n"
     )
     points_text = (
-        "x,y,z,score,pocket\\n"
-        "4,14,24,0.9,1\\n"
-        "16,26,36,0.7,1\\n"
+        "x,y,z,score,pocket\n"
+        "4,14,24,0.9,1\n"
+        "16,26,36,0.7,1\n"
     )
 
     def fake_p2rank(input_file, output_directory, **kwargs):
