@@ -206,7 +206,7 @@ commands can be found.
 
 
 
-## Local pocket prediction with P2Rank (0.5.1)
+## Local pocket prediction with P2Rank (0.5.2)
 
 BioToolsKit Dock can optionally install the stable P2Rank 2.5.1 release locally.
 The release archive is approximately 276 MiB and is downloaded only when the
@@ -235,7 +235,9 @@ converts those coordinates into its internal CSV representation and derives
 candidate Vina boxes from each pocket's point bounds. The requested maximum
 pocket count (1–25) is applied to the returned pocket list and downloaded
 pocket/point CSV files by Dock, rather than passed as an unsupported P2Rank
-2.5.1 command-line parameter. If a prepared ligand PDBQT is supplied, the box
+2.5.1 command-line parameter. Dock also normalizes whitespace-padded CSV
+column names and values emitted by P2Rank 2.5.1 before parsing or filtering
+pocket records. If a prepared ligand PDBQT is supplied, the box
 margin is at least half its longest coordinate dimension; otherwise a
 configurable 6 Å default margin is used.
 
