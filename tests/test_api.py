@@ -13,6 +13,7 @@ import pytest
 
 from biotoolskit_runner.api import (
     DEFAULT_ALLOWED_ORIGIN,
+    PAIRING_TTL_SECONDS,
     create_local_server,
     validate_allowed_origin,
 )
@@ -61,6 +62,11 @@ def request(server, method, path, *, body=None, headers=None):
     connection.close()
     return status, result, response_headers
 
+
+
+
+def test_pairing_code_lifetime_is_ten_minutes():
+    assert PAIRING_TTL_SECONDS == 600
 
 def test_server_binds_only_to_ipv4_loopback(api_server):
     assert api_server.server_address[0] == "127.0.0.1"
