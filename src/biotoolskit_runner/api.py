@@ -383,48 +383,94 @@ class _RequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._validate_host_and_origin():
             return
-        if self.path != "/v1/pair":
-            self._send_json(404, {"error": "not_found"})
-            return
+        path = urlsplit(self.path).path
 
-        payload = self._read_json()
-        if payload is None:
-            return
-        if set(payload) != {"code"} or not isinstance(payload.get("code"), str):
-            self._send_json(400, {"error": "body_must_contain_only_code"})
-            return
+        if path == "/v1/pair":
+            payload = self._read_json()
+            if payload is None:
+                return
+            if set(payload) != {"code"} or not isinstance(payload.get("code"), str):
+                self._send_json(400, {"error": "body_must_contain_only_code"})
+                return
 
-        with self.server._state_lock:
-            if self.server._auth_token is not None:
-                self._send_json(409, {"error": "already_paired_restart_runner_to_pair_again"})
-                return
-            if self.server._pairing_attempts >= MAX_PAIRING_ATTEMPTS:
-                self._send_json(429, {"error": "pairing_attempt_limit_reached"})
-                return
-            if time.monotonic() > self.server._pairing_expires_at:
+            with self.server._state_lock:
+                if self.server._auth_token is not None:
+                    self._send_json(409, {"error": "already_paired_restart_runner_to_pair_again"})
+                    return
+                if self.server._pairing_attempts >= MAX_PAIRING_ATTEMPTS:
+                    self._send_json(429, {"error": "pairing_attempt_limit_reached"})
+                    return
+                if time.monotonic() > self.server._pairing_expires_at:
+                    self.server._pairing_code = None
+                    self._send_json(410, {"error": "pairing_code_expired_restart_runner"})
+                    return
+                self.server._pairing_attempts += 1
+                expected_code = self.server._pairing_code
+                # Pairing codes are URL-safe ASCII tokens. JSON can represent an
+                # unpaired Unicode surrogate, so encode strictly as ASCII and
+                # treat any non-ASCII credential as a failed attempt.
+                try:
+                    supplied_code = payload["code"].encode("ascii")
+                except UnicodeEncodeError:
+                    supplied_code = b""
+                if not expected_code or not hmac.compare_digest(
+                    supplied_code,
+                    expected_code.encode("ascii") if expected_code else b"",
+                ):
+                    self._send_json(401, {"error": "invalid_pairing_code"})
+                    return
+                token = secrets.token_urlsafe(32)
+                self.server._auth_token = token
                 self.server._pairing_code = None
-                self._send_json(410, {"error": "pairing_code_expired_restart_runner"})
-                return
-            self.server._pairing_attempts += 1
-            expected_code = self.server._pairing_code
-            # Pairing codes are URL-safe ASCII tokens. JSON can represent an
-            # unpaired Unicode surrogate, so encode strictly as ASCII and
-            # treat any non-ASCII credential as a failed attempt.
-            try:
-                supplied_code = payload["code"].encode("ascii")
-            except UnicodeEncodeError:
-                supplied_code = b""
-            if not expected_code or not hmac.compare_digest(
-                supplied_code,
-                expected_code.encode("ascii") if expected_code else b"",
-            ):
-                self._send_json(401, {"error": "invalid_pairing_code"})
-                return
-            token = secrets.token_urlsafe(32)
-            self.server._auth_token = token
-            self.server._pairing_code = None
 
-        self._send_json(200, {"paired": True, "token_type": "Bearer", "token": token})
+            self._send_json(200, {"paired": True, "token_type": "Bearer", "token": token})
+            return
+
+        if path == "/v1/jobs":
+            if not self._authorized():
+                return
+            payload = self._read_json(MAX_JOB_JSON_BYTES)
+            if payload is None:
+                return
+            try:
+                receptor_bytes, ligand_bytes, settings = _parse_job_request(payload)
+                job = self.server.job_manager.submit(
+                    receptor_bytes,
+                    ligand_bytes,
+                    settings,
+                    timeout_seconds=MAX_JOB_TIMEOUT_SECONDS,
+                )
+            except JobBusyError as exc:
+                self._send_json(409, {"error": "runner_busy", "message": str(exc)})
+                return
+            except (ValueError, TypeError, binascii.Error) as exc:
+                self._send_json(400, {"error": "invalid_job_request", "message": str(exc)})
+                return
+            except OSError as exc:
+                self._send_json(500, {"error": "job_storage_error", "message": str(exc)})
+                return
+            job_id = str(job["job_id"])
+            self._send_json(202, {
+                "job": job,
+                "status_url": f"/v1/jobs/{job_id}",
+                "cancel_url": f"/v1/jobs/{job_id}/cancel",
+            })
+            return
+
+        cancel_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})/cancel", path)
+        if cancel_match:
+            if not self._authorized():
+                return
+            try:
+                job = self.server.job_manager.cancel(cancel_match.group(1))
+                self._send_json(202, {"job": job})
+            except JobNotFoundError as exc:
+                self._send_json(404, {"error": "job_not_found", "message": str(exc)})
+            except JobConflictError as exc:
+                self._send_json(409, {"error": "job_cannot_be_cancelled", "message": str(exc)})
+            return
+
+        self._send_json(404, {"error": "not_found"})
 
 
 def create_local_server(
