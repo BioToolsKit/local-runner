@@ -1,0 +1,498 @@
+"""Non-destructive local inspection of protein and ligand inputs.
+
+Inspection is deliberately separate from preparation: it inventories the
+submitted structure and reports issues without changing atom records,
+protonation states, chains, waters, ions, cofactors, or coordinates.
+"""
+from __future__ import annotations
+
+import json
+import tempfile
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+MAX_INSPECTION_BYTES = 12 * 1024 * 1024
+SUPPORTED_RECEPTOR_FORMATS = {"pdb", "cif", "mmcif"}
+SUPPORTED_LIGAND_FORMATS = {"sdf", "smiles"}
+
+_WATER_NAMES = {"HOH", "WAT", "H2O", "DOD"}
+_ION_ELEMENTS = {
+    "LI", "NA", "K", "RB", "CS", "MG", "CA", "SR", "BA",
+    "MN", "FE", "CO", "NI", "CU", "ZN", "CD", "HG",
+    "F", "CL", "BR", "I",
+}
+
+
+def _decode_structure_text(data: bytes, label: str) -> str:
+    if not isinstance(data, bytes) or not data:
+        raise ValueError(f"{label} file is empty.")
+    if len(data) > MAX_INSPECTION_BYTES:
+        raise ValueError(
+            f"{label} file exceeds the {MAX_INSPECTION_BYTES // (1024 * 1024)} MiB inspection limit."
+        )
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{label} file must be UTF-8/ASCII text.") from exc
+
+
+def _atom_is_hydrogen(atom: Any) -> bool:
+    element = getattr(getattr(atom, "element", None), "name", "")
+    return str(element).upper() in {"H", "D"} or bool(atom.is_hydrogen())
+
+
+def inspect_protein_structure(
+    data: bytes,
+    *,
+    filename: str,
+    input_format: str,
+) -> dict[str, Any]:
+    """Inventory a PDB/mmCIF structure without modifying it."""
+    normalized_format = input_format.lower().lstrip(".") if isinstance(input_format, str) else ""
+    if normalized_format not in SUPPORTED_RECEPTOR_FORMATS:
+        raise ValueError("Protein inspection supports PDB and mmCIF files.")
+    text = _decode_structure_text(data, "Protein structure")
+    suffix = ".pdb" if normalized_format == "pdb" else ".cif"
+
+    try:
+        import gemmi
+    except ImportError as exc:
+        raise RuntimeError(
+            "Gemmi is required for local protein-structure inspection. "
+            "Install the BioToolsKit Dock chemistry dependencies."
+        ) from exc
+
+    with tempfile.TemporaryDirectory(prefix="biotoolskit-inspect-") as temp_dir:
+        structure_path = Path(temp_dir) / ("input" + suffix)
+        structure_path.write_text(text, encoding="utf-8")
+        try:
+            structure = gemmi.read_structure(str(structure_path))
+            # PDB files may not carry explicit entity annotations. Gemmi's
+            # documented setup step assigns polymer/non-polymer entity types.
+            structure.setup_entities()
+            structure.assign_label_seq_id()
+        except Exception as exc:
+            raise ValueError(f"Could not parse the {normalized_format.upper()} structure: {exc}") from exc
+
+    models = list(structure)
+    if not models:
+        raise ValueError("The structure contains no coordinate models.")
+
+    entity_by_subchain: dict[str, Any] = {}
+    for entity in getattr(structure, "entities", []):
+        if getattr(entity, "entity_type", None) == gemmi.EntityType.Polymer:
+            for subchain in getattr(entity, "subchains", []):
+                entity_by_subchain[str(subchain)] = entity
+
+    model_reports: list[dict[str, Any]] = []
+    total_atoms = 0
+    total_heavy_atoms = 0
+    total_hydrogens = 0
+    total_polymer_residues = 0
+    total_waters = 0
+    total_ions = 0
+    total_compounds = 0
+    total_altloc_atoms = 0
+    total_partial_occupancy_atoms = 0
+    missing_residue_records: list[dict[str, Any]] = []
+    modified_polymer_residues: list[dict[str, Any]] = []
+    nonpolymer_compounds: list[dict[str, Any]] = []
+    ion_records: list[dict[str, Any]] = []
+
+    for model_index, model in enumerate(models, start=1):
+        chain_reports: list[dict[str, Any]] = []
+        model_atoms = 0
+        model_heavy = 0
+        model_hydrogens = 0
+        model_polymer = 0
+        model_waters = 0
+        model_ions = 0
+        model_compounds = 0
+        model_altloc = 0
+        model_partial = 0
+
+        for chain in model:
+            residues = list(chain)
+            chain_polymer = 0
+            chain_waters = 0
+            chain_ions = 0
+            chain_compounds = 0
+            chain_atoms = 0
+            chain_heavy = 0
+            chain_hydrogens = 0
+            chain_altloc = 0
+            residue_names: Counter[str] = Counter()
+            subchain_ids: set[str] = set()
+
+            for residue in residues:
+                residue_name = str(residue.name).strip().upper()
+                atoms = list(residue)
+                atom_count = len(atoms)
+                heavy_count = sum(not _atom_is_hydrogen(atom) for atom in atoms)
+                hydrogen_count = atom_count - heavy_count
+                altloc_atoms = [
+                    atom for atom in atoms
+                    if bool(atom.has_altloc()) and str(atom.altloc).strip() not in {"", "\x00"}
+                ]
+                partial_atoms = [
+                    atom for atom in atoms
+                    if float(getattr(atom, "occ", 1.0)) < 0.999
+                ]
+                entity_type = getattr(residue, "entity_type", None)
+                is_water = bool(residue.is_water()) or residue_name in _WATER_NAMES
+                is_polymer = entity_type == gemmi.EntityType.Polymer
+                atom_elements = [
+                    str(getattr(getattr(atom, "element", None), "name", "")).upper()
+                    for atom in atoms
+                ]
+                is_ion = (
+                    not is_water
+                    and not is_polymer
+                    and atom_count == 1
+                    and bool(atom_elements)
+                    and atom_elements[0] in _ION_ELEMENTS
+                )
+
+                chain_atoms += atom_count
+                chain_heavy += heavy_count
+                chain_hydrogens += hydrogen_count
+                chain_altloc += len(altloc_atoms)
+                residue_names[residue_name] += 1
+                subchain = str(getattr(residue, "subchain", "") or "")
+                if subchain:
+                    subchain_ids.add(subchain)
+
+                residue_id = str(getattr(residue, "seqid", ""))
+                if is_water:
+                    chain_waters += 1
+                    model_waters += 1
+                    total_waters += 1
+                elif is_polymer:
+                    chain_polymer += 1
+                    model_polymer += 1
+                    total_polymer_residues += 1
+                    if str(getattr(residue, "het_flag", "A")) == "H":
+                        modified_polymer_residues.append({
+                            "model": model_index,
+                            "chain": str(chain.name),
+                            "residue_id": residue_id,
+                            "residue_name": residue_name,
+                        })
+                elif is_ion:
+                    chain_ions += 1
+                    model_ions += 1
+                    total_ions += 1
+                    ion_records.append({
+                        "model": model_index,
+                        "chain": str(chain.name),
+                        "residue_id": residue_id,
+                        "residue_name": residue_name,
+                        "element": atom_elements[0],
+                    })
+                else:
+                    chain_compounds += 1
+                    model_compounds += 1
+                    total_compounds += 1
+                    nonpolymer_compounds.append({
+                        "model": model_index,
+                        "chain": str(chain.name),
+                        "residue_id": residue_id,
+                        "residue_name": residue_name,
+                        "atom_count": atom_count,
+                    })
+
+                model_atoms += atom_count
+                model_heavy += heavy_count
+                model_hydrogens += hydrogen_count
+                model_altloc += len(altloc_atoms)
+                model_partial += len(partial_atoms)
+
+            # Estimate sequence gaps only when a reference sequence is present
+            # in the file; do not infer missing residues from residue numbering.
+            for subchain in sorted(subchain_ids):
+                entity = entity_by_subchain.get(subchain)
+                full_sequence = list(getattr(entity, "full_sequence", []) or []) if entity else []
+                if not full_sequence:
+                    continue
+                observed = {
+                    int(residue.label_seq)
+                    for residue in residues
+                    if str(getattr(residue, "subchain", "") or "") == subchain
+                    and getattr(residue, "label_seq", None) not in (None, 0)
+                    and getattr(residue, "entity_type", None) == gemmi.EntityType.Polymer
+                }
+                missing = [position for position in range(1, len(full_sequence) + 1) if position not in observed]
+                if missing:
+                    missing_residue_records.append({
+                        "model": model_index,
+                        "chain": str(chain.name),
+                        "subchain": subchain,
+                        "reference_sequence_length": len(full_sequence),
+                        "missing_sequence_positions": missing,
+                        "missing_residue_names": [full_sequence[position - 1] for position in missing],
+                    })
+
+            chain_reports.append({
+                "chain_id": str(chain.name),
+                "residue_count": len(residues),
+                "polymer_residue_count": chain_polymer,
+                "water_residue_count": chain_waters,
+                "ion_residue_count": chain_ions,
+                "nonpolymer_compound_count": chain_compounds,
+                "atom_count": chain_atoms,
+                "heavy_atom_count": chain_heavy,
+                "hydrogen_atom_count": chain_hydrogens,
+                "alternate_location_atom_count": chain_altloc,
+                "residue_names": dict(sorted(residue_names.items())),
+            })
+
+        model_reports.append({
+            "model_number": model_index,
+            "chain_count": len(chain_reports),
+            "chains": chain_reports,
+            "atom_count": model_atoms,
+            "heavy_atom_count": model_heavy,
+            "hydrogen_atom_count": model_hydrogens,
+            "polymer_residue_count": model_polymer,
+            "water_residue_count": model_waters,
+            "ion_residue_count": model_ions,
+            "nonpolymer_compound_count": model_compounds,
+            "alternate_location_atom_count": model_altloc,
+            "partial_occupancy_atom_count": model_partial,
+        })
+        total_atoms += model_atoms
+        total_heavy_atoms += model_heavy
+        total_hydrogens += model_hydrogens
+        total_altloc_atoms += model_altloc
+        total_partial_occupancy_atoms += model_partial
+
+    warnings: list[str] = []
+    if len(models) > 1:
+        warnings.append(
+            "Multiple coordinate models are present. Select the model to prepare before docking."
+        )
+    if total_altloc_atoms:
+        warnings.append(
+            "Alternate atom locations are present. Review the alternate conformations before preparation."
+        )
+    if total_waters:
+        warnings.append(
+            "Water molecules are present. Decide explicitly whether to retain or remove each relevant water set."
+        )
+    if total_ions:
+        warnings.append(
+            "Single-atom ions are present. Review metal/ion retention and parameterization before docking."
+        )
+    if total_compounds:
+        warnings.append(
+            "Non-polymer compounds are present. Review bound ligands and cofactors; none were removed."
+        )
+    if missing_residue_records:
+        warnings.append(
+            "Reference sequence positions are absent from the observed polymer coordinates. Review the reported gaps before repair."
+        )
+    if modified_polymer_residues:
+        warnings.append(
+            "Modified polymer residues are present. Confirm that the selected preparation templates support them."
+        )
+
+    return {
+        "schema_version": 1,
+        "status": "inspected",
+        "structure_type": "receptor",
+        "input_format": normalized_format,
+        "filename": Path(filename).name if isinstance(filename, str) else "input",
+        "model_count": len(models),
+        "models": model_reports,
+        "summary": {
+            "atom_count": total_atoms,
+            "heavy_atom_count": total_heavy_atoms,
+            "hydrogen_atom_count": total_hydrogens,
+            "polymer_residue_count": total_polymer_residues,
+            "water_residue_count": total_waters,
+            "ion_residue_count": total_ions,
+            "nonpolymer_compound_count": total_compounds,
+            "alternate_location_atom_count": total_altloc_atoms,
+            "partial_occupancy_atom_count": total_partial_occupancy_atoms,
+            "possible_missing_residue_count": sum(
+                len(item["missing_sequence_positions"]) for item in missing_residue_records
+            ),
+        },
+        "chains": [chain for model in model_reports for chain in model["chains"]],
+        "missing_residues": missing_residue_records,
+        "modified_polymer_residues": modified_polymer_residues,
+        "ions": ion_records,
+        "nonpolymer_compounds": nonpolymer_compounds,
+        "assessment": {
+            "missing_heavy_atoms": "not_assessed_in_inventory_stage",
+            "missing_loops": "not_assessed_in_inventory_stage",
+            "protonation_states": "not_assessed_in_inventory_stage",
+            "partial_charges": "not_assessed_before_Meeko_parameterization",
+            "structure_modified": False,
+        },
+        "warnings": warnings,
+        "notes": [
+            "This inspection did not alter the input structure.",
+            "Possible missing residues are reported only when the input contains a reference polymer sequence.",
+            "Missing heavy atoms and loop geometry require the guided repair assessment stage.",
+            "Non-polymer compounds, waters and ions were inventoried and retained.",
+        ],
+    }
+
+
+def inspect_ligand_structure(
+    *,
+    input_format: str,
+    filename: str = "ligand",
+    data: bytes | None = None,
+    smiles: str | None = None,
+) -> dict[str, Any]:
+    """Inspect one ligand from SDF or SMILES without changing its chemical state."""
+    normalized_format = input_format.lower() if isinstance(input_format, str) else ""
+    if normalized_format not in SUPPORTED_LIGAND_FORMATS:
+        raise ValueError("Ligand inspection supports SDF and SMILES.")
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import rdMolDescriptors
+    except ImportError as exc:
+        raise RuntimeError(
+            "RDKit is required for local ligand inspection. Install the BioToolsKit Dock chemistry dependencies."
+        ) from exc
+
+    if normalized_format == "sdf":
+        text = _decode_structure_text(data or b"", "Ligand SDF")
+        with tempfile.TemporaryDirectory(prefix="biotoolskit-ligand-inspect-") as temp_dir:
+            source = Path(temp_dir) / "input.sdf"
+            source.write_text(text, encoding="utf-8")
+            supplier = Chem.SDMolSupplier(str(source), removeHs=False, sanitize=True)
+            molecules = [molecule for molecule in supplier if molecule is not None]
+        if len(molecules) != 1:
+            raise ValueError(
+                f"SDF inspection requires exactly one valid molecule; found {len(molecules)}."
+            )
+        molecule = molecules[0]
+    else:
+        if not isinstance(smiles, str) or not smiles.strip() or len(smiles) > 8192:
+            raise ValueError("SMILES must be a non-empty string of at most 8192 characters.")
+        molecule = Chem.MolFromSmiles(smiles)
+        if molecule is None:
+            raise ValueError("RDKit could not parse the supplied SMILES string.")
+
+    fragments = Chem.GetMolFrags(molecule, asMols=False, sanitizeFrags=False)
+    stereocentres = Chem.FindMolChiralCenters(
+        molecule, includeUnassigned=True, includeCIP=True
+    )
+    unspecified_stereocentres = [
+        int(index) for index, label in stereocentres if label == "?"
+    ]
+    heavy_atom_count = sum(atom.GetAtomicNum() > 1 for atom in molecule.GetAtoms())
+    hydrogen_atom_count = sum(atom.GetAtomicNum() == 1 for atom in molecule.GetAtoms())
+    formal_charge = sum(atom.GetFormalCharge() for atom in molecule.GetAtoms())
+    conformer = molecule.GetConformer() if molecule.GetNumConformers() else None
+    has_3d_coordinates = bool(conformer is not None and conformer.Is3D())
+
+    warnings: list[str] = []
+    if len(fragments) > 1:
+        warnings.append(
+            "The input contains multiple disconnected fragments. Review salts/counterions and select the intended docking component."
+        )
+    if unspecified_stereocentres:
+        warnings.append(
+            "Unspecified stereocentres are present. Confirm the intended ligand stereochemistry before docking."
+        )
+    warnings.append(
+        "The input protonation and tautomer state was preserved; pH-dependent state enumeration has not been run."
+    )
+    if not has_3d_coordinates:
+        warnings.append(
+            "No 3D conformer is present. The ligand preparation stage must generate 3D coordinates."
+        )
+
+    return {
+        "schema_version": 1,
+        "status": "inspected",
+        "structure_type": "ligand",
+        "input_format": normalized_format,
+        "filename": Path(filename).name if isinstance(filename, str) else "ligand",
+        "molecule_count": 1,
+        "atom_count": int(molecule.GetNumAtoms()),
+        "heavy_atom_count": int(heavy_atom_count),
+        "hydrogen_atom_count": int(hydrogen_atom_count),
+        "bond_count": int(molecule.GetNumBonds()),
+        "formal_charge": int(formal_charge),
+        "fragment_count": len(fragments),
+        "molecular_formula": rdMolDescriptors.CalcMolFormula(molecule),
+        "canonical_smiles": Chem.MolToSmiles(molecule, isomericSmiles=True),
+        "has_3d_coordinates": has_3d_coordinates,
+        "stereocentre_count": len(stereocentres),
+        "unspecified_stereocentre_atom_indices": unspecified_stereocentres,
+        "assessment": {
+            "valence_and_sanitization": "passed",
+            "protonation_state": "input_state_preserved",
+            "tautomer_enumeration": "not_run_in_inventory_stage",
+            "partial_charges": "not_assessed_before_Meeko_parameterization",
+            "structure_modified": False,
+        },
+        "warnings": warnings,
+        "notes": [
+            "This inspection did not add atoms, change stereochemistry, enumerate protomers/tautomers, or alter coordinates.",
+            "SDF inspection requires exactly one valid molecule.",
+        ],
+    }
+
+
+def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate a local inspection request and inspect its submitted structure."""
+    if not isinstance(payload, dict):
+        raise ValueError("Inspection request must be a JSON object.")
+    structure_type = payload.get("structure_type")
+    input_format = payload.get("input_format")
+    filename = payload.get("filename", "input")
+    if not isinstance(filename, str) or not filename.strip() or len(filename) > 255:
+        raise ValueError("filename must contain 1 to 255 characters.")
+
+    if structure_type == "receptor":
+        allowed = {"structure_type", "input_format", "filename", "file_base64"}
+        if set(payload) - allowed or not {"structure_type", "input_format", "file_base64"}.issubset(payload):
+            raise ValueError("Protein inspection accepts structure_type, input_format, optional filename, and file_base64.")
+        if input_format not in SUPPORTED_RECEPTOR_FORMATS:
+            raise ValueError("Protein inspection supports PDB and mmCIF.")
+        import base64
+        import binascii
+        encoded = payload["file_base64"]
+        if not isinstance(encoded, str):
+            raise ValueError("file_base64 must be a base64 string.")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("file_base64 is not valid base64.") from exc
+        return inspect_protein_structure(data, filename=filename, input_format=input_format)
+
+    if structure_type == "ligand":
+        if input_format == "sdf":
+            allowed = {"structure_type", "input_format", "filename", "file_base64"}
+            if set(payload) - allowed or not {"structure_type", "input_format", "file_base64"}.issubset(payload):
+                raise ValueError("SDF inspection accepts structure_type, input_format, optional filename, and file_base64.")
+            import base64
+            import binascii
+            encoded = payload["file_base64"]
+            if not isinstance(encoded, str):
+                raise ValueError("file_base64 must be a base64 string.")
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("file_base64 is not valid base64.") from exc
+            return inspect_ligand_structure(
+                input_format="sdf", filename=filename, data=data
+            )
+        if input_format == "smiles":
+            allowed = {"structure_type", "input_format", "filename", "smiles"}
+            if set(payload) - allowed or not {"structure_type", "input_format", "smiles"}.issubset(payload):
+                raise ValueError("SMILES inspection accepts structure_type, input_format, optional filename, and smiles.")
+            return inspect_ligand_structure(
+                input_format="smiles", filename=filename, smiles=payload["smiles"]
+            )
+        raise ValueError("Ligand inspection supports SDF and SMILES.")
+
+    raise ValueError("structure_type must be 'receptor' or 'ligand'.")
