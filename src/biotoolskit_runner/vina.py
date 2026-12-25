@@ -18,10 +18,12 @@ import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 from typing import Sequence
 
 from .errors import (
     ConfigurationError,
+    DockingCancelledError,
     DockingExecutionError,
     DockingTimeoutError,
     InputValidationError,
@@ -213,6 +215,95 @@ def _create_workdir(workdir: str | Path | None) -> Path:
     return path.resolve()
 
 
+def _stop_process(process: subprocess.Popen[str]) -> tuple[str, str]:
+    """Terminate a Vina process and collect its pipes without leaving it running."""
+    if process.poll() is None:
+        try:
+            process.terminate()
+        except OSError:
+            pass
+    try:
+        stdout, stderr = process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        stdout, stderr = process.communicate()
+    return stdout or "", stderr or ""
+
+
+def _run_cancellable_vina(
+    command: list[str],
+    *,
+    workdir: Path,
+    timeout_seconds: int,
+    cancel_event: Event,
+    vina_log: Path,
+    runner_log: Path,
+) -> subprocess.CompletedProcess[str]:
+    """Run Vina while polling a cancellation event and a hard time limit."""
+    if cancel_event.is_set():
+        raise DockingCancelledError("Docking was cancelled before AutoDock Vina started.")
+
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=str(workdir),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            shell=False,
+        )
+    except OSError as exc:
+        raise ConfigurationError(f"Could not start AutoDock Vina: {exc}") from exc
+
+    started = time.monotonic()
+    while True:
+        if cancel_event.is_set() and process.poll() is None:
+            stdout, stderr = _stop_process(process)
+            vina_log.write_text(
+                "AutoDock Vina output (cancelled by BioToolsKit)\\n"
+                f"\\nSTDOUT:\\n{stdout}\\n\\nSTDERR:\\n{stderr}\\n",
+                encoding="utf-8",
+            )
+            runner_log.write_text(
+                f"Docking cancelled by user after {time.monotonic() - started:.2f} seconds.\\n"
+                f"COMMAND: {command!r}\\n\\nSTDOUT:\\n{stdout}\\n\\nSTDERR:\\n{stderr}\\n",
+                encoding="utf-8",
+            )
+            raise DockingCancelledError(
+                "Docking was cancelled. Partial logs are available in the job directory."
+            )
+
+        remaining = timeout_seconds - (time.monotonic() - started)
+        if remaining <= 0 and process.poll() is None:
+            stdout, stderr = _stop_process(process)
+            vina_log.write_text(
+                "AutoDock Vina output (timed out by BioToolsKit)\\n"
+                f"\\nSTDOUT:\\n{stdout}\\n\\nSTDERR:\\n{stderr}\\n",
+                encoding="utf-8",
+            )
+            runner_log.write_text(
+                f"Vina timed out after {timeout_seconds} seconds.\\n"
+                f"COMMAND: {command!r}\\n\\nSTDOUT:\\n{stdout}\\n\\nSTDERR:\\n{stderr}\\n",
+                encoding="utf-8",
+            )
+            raise DockingTimeoutError(
+                f"Docking exceeded the {timeout_seconds}-second time limit. Logs are available in {workdir}."
+            )
+
+        try:
+            stdout, stderr = process.communicate(timeout=min(0.25, max(0.01, remaining)))
+            return subprocess.CompletedProcess(
+                command, process.returncode, stdout or "", stderr or ""
+            )
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def run_vina(
     receptor_file: str | Path,
     ligand_file: str | Path,
@@ -221,6 +312,7 @@ def run_vina(
     vina_binary: str | Path | None = None,
     workdir: str | Path | None = None,
     timeout_seconds: int = 86_400,
+    cancel_event: Event | None = None,
 ) -> DockingResult:
     """Execute one Vina docking job and save logs plus a JSON report."""
     if timeout_seconds < 1:
@@ -261,10 +353,20 @@ def run_vina(
     try:
         try:
             version = get_vina_version(binary)
-            completed = subprocess.run(
-                command, cwd=str(work), capture_output=True, text=True,
-                timeout=timeout_seconds, check=False, shell=False,
-            )
+            if cancel_event is None:
+                completed = subprocess.run(
+                    command, cwd=str(work), capture_output=True, text=True,
+                    timeout=timeout_seconds, check=False, shell=False,
+                )
+            else:
+                completed = _run_cancellable_vina(
+                    command,
+                    workdir=work,
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=cancel_event,
+                    vina_log=vina_log,
+                    runner_log=runner_log,
+                )
         except subprocess.TimeoutExpired as exc:
             stdout = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
@@ -307,6 +409,15 @@ def run_vina(
                 f"Review {runner_log} and {vina_log}."
             )
         status = "completed"
+    except DockingCancelledError:
+        status = "cancelled"
+        elapsed = round(time.monotonic() - started, 3)
+        _write_report(
+            report_file, job_id, status, binary, version, receptor, ligand,
+            output_file, vina_log, runner_log, return_code, elapsed,
+            parse_affinities(stdout), stdout, stderr, settings, started_at,
+        )
+        raise
     except Exception:
         elapsed = round(time.monotonic() - started, 3)
         _write_report(
