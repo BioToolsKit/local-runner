@@ -1,0 +1,332 @@
+"""Safe subprocess wrapper for the AutoDock Vina command-line executable.
+
+This first milestone deliberately accepts prepared PDBQT files only. Receptor
+and ligand preparation from PDB/SDF/SMILES is a separate milestone.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Sequence
+
+from .errors import (
+    ConfigurationError,
+    DockingExecutionError,
+    DockingTimeoutError,
+    InputValidationError,
+)
+
+_SCORE_ROW = re.compile(
+    r"^\s*(?P<mode>\d+)\s+(?P<affinity>-?\d+(?:\.\d+)?)"
+    r"(?:\s+(?P<rmsd_lb>-?\d+(?:\.\d+)?))?"
+    r"(?:\s+(?P<rmsd_ub>-?\d+(?:\.\d+)?))?\s*$"
+)
+
+
+@dataclass(frozen=True)
+class DockingSettings:
+    """User-controlled Vina search settings."""
+    center_x: float
+    center_y: float
+    center_z: float
+    size_x: float
+    size_y: float
+    size_z: float
+    cpu: int = max(1, (os.cpu_count() or 2) - 1)
+    exhaustiveness: int = 8
+    num_modes: int = 9
+    energy_range: float = 3.0
+    min_rmsd: float = 1.0
+    seed: int | None = None
+
+
+@dataclass(frozen=True)
+class AffinityResult:
+    mode: int
+    affinity_kcal_mol: float
+    rmsd_lb: float | None = None
+    rmsd_ub: float | None = None
+
+
+@dataclass(frozen=True)
+class DockingResult:
+    job_id: str
+    status: str
+    vina_binary: str
+    vina_version: str | None
+    receptor: str
+    ligand: str
+    output_file: str
+    vina_log: str
+    runner_log: str
+    report_file: str
+    return_code: int
+    elapsed_seconds: float
+    affinities: tuple[AffinityResult, ...]
+    stdout: str
+    stderr: str
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _validate_pdbqt(path_value: str | Path, label: str) -> Path:
+    path = Path(path_value).expanduser().resolve()
+    if not path.exists():
+        raise InputValidationError(f"{label} file was not found: {path}")
+    if not path.is_file():
+        raise InputValidationError(f"{label} path is not a file: {path}")
+    if path.stat().st_size == 0:
+        raise InputValidationError(f"{label} file is empty: {path}")
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            has_atom = any(line.startswith(("ATOM  ", "HETATM")) for line in handle)
+    except OSError as exc:
+        raise InputValidationError(f"Could not read {label} file: {exc}") from exc
+    if not has_atom:
+        raise InputValidationError(
+            f"{label} file does not contain ATOM/HETATM records. "
+            "This milestone requires a prepared PDBQT file."
+        )
+    return path
+
+
+def _validate_settings(settings: DockingSettings) -> None:
+    coordinates = (settings.center_x, settings.center_y, settings.center_z)
+    dimensions = (settings.size_x, settings.size_y, settings.size_z)
+    if not all(math.isfinite(value) for value in (*coordinates, *dimensions)):
+        raise InputValidationError("Docking box coordinates and dimensions must be finite numbers.")
+    if not all(value > 0 for value in dimensions):
+        raise InputValidationError("Docking box dimensions must all be greater than zero.")
+    if settings.cpu < 1:
+        raise InputValidationError("CPU count must be at least 1.")
+    if settings.exhaustiveness < 1:
+        raise InputValidationError("Exhaustiveness must be at least 1.")
+    if settings.num_modes < 1:
+        raise InputValidationError("Number of output modes must be at least 1.")
+    if not math.isfinite(settings.energy_range) or settings.energy_range < 0:
+        raise InputValidationError("Energy range must be a finite, non-negative number.")
+    if not math.isfinite(settings.min_rmsd) or settings.min_rmsd < 0:
+        raise InputValidationError("Minimum RMSD must be a finite, non-negative number.")
+
+
+def resolve_vina_binary(binary: str | Path | None = None) -> str:
+    """Resolve a Vina executable from an explicit path or PATH."""
+    candidate = str(binary).strip() if binary is not None else ""
+    if not candidate:
+        candidate = os.environ.get("BIOTOOLSKIT_VINA_BIN", "").strip()
+    candidate = candidate or "vina"
+    candidate_path = Path(candidate).expanduser()
+    if candidate_path.parent != Path(".") or candidate_path.is_absolute():
+        resolved = candidate_path.resolve()
+        if not resolved.exists() or not resolved.is_file():
+            raise ConfigurationError(
+                f"AutoDock Vina executable was not found at: {resolved}. "
+                "Install Vina or pass --vina-bin with its full path."
+            )
+        return str(resolved)
+    found = shutil.which(candidate)
+    if not found:
+        raise ConfigurationError(
+            "AutoDock Vina was not found on PATH. Install the Vina command-line "
+            "executable or set BIOTOOLSKIT_VINA_BIN to its full path."
+        )
+    return str(Path(found).resolve())
+
+
+def get_vina_version(binary: str | Path, timeout_seconds: int = 15) -> str:
+    """Return the version string reported by the installed Vina binary."""
+    try:
+        completed = subprocess.run(
+            [str(binary), "--version"], capture_output=True, text=True,
+            timeout=timeout_seconds, check=False, shell=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ConfigurationError(f"Could not start AutoDock Vina: {exc}") from exc
+    output = "\n".join(
+        part.strip() for part in (completed.stdout, completed.stderr) if part.strip()
+    )
+    if completed.returncode != 0:
+        raise ConfigurationError(
+            "The selected executable did not respond successfully to 'vina --version'. "
+            f"Exit code: {completed.returncode}. Output: {output[:1000]}"
+        )
+    return output or "Version information not reported"
+
+
+def parse_affinities(text: str) -> tuple[AffinityResult, ...]:
+    """Extract Vina's mode/affinity/RMSD table from its console output."""
+    results: list[AffinityResult] = []
+    for line in text.splitlines():
+        match = _SCORE_ROW.match(line)
+        if match:
+            results.append(AffinityResult(
+                mode=int(match.group("mode")),
+                affinity_kcal_mol=float(match.group("affinity")),
+                rmsd_lb=float(match.group("rmsd_lb")) if match.group("rmsd_lb") else None,
+                rmsd_ub=float(match.group("rmsd_ub")) if match.group("rmsd_ub") else None,
+            ))
+    return tuple(results)
+
+
+def _create_workdir(workdir: str | Path | None) -> Path:
+    if workdir is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        root = Path.cwd() / "biotoolskit_runs"
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / f"vina_{stamp}_{uuid.uuid4().hex[:8]}"
+    else:
+        path = Path(workdir).expanduser().resolve()
+    path.mkdir(parents=True, exist_ok=False)
+    return path.resolve()
+
+
+def run_vina(
+    receptor_file: str | Path,
+    ligand_file: str | Path,
+    settings: DockingSettings,
+    *,
+    vina_binary: str | Path | None = None,
+    workdir: str | Path | None = None,
+    timeout_seconds: int = 86_400,
+) -> DockingResult:
+    """Execute one Vina docking job and save logs plus a JSON report."""
+    if timeout_seconds < 1:
+        raise InputValidationError("Timeout must be at least one second.")
+    _validate_settings(settings)
+    receptor = _validate_pdbqt(receptor_file, "Receptor")
+    ligand = _validate_pdbqt(ligand_file, "Ligand")
+    if receptor == ligand:
+        raise InputValidationError("Receptor and ligand must be different files.")
+
+    binary = resolve_vina_binary(vina_binary)
+    work = _create_workdir(workdir)
+    output_file = work / "docked_poses.pdbqt"
+    vina_log = work / "vina.log"
+    runner_log = work / "runner.log"
+    report_file = work / "run.json"
+    job_id = uuid.uuid4().hex
+    command = [
+        binary,
+        "--receptor", str(receptor), "--ligand", str(ligand),
+        "--center_x", str(settings.center_x), "--center_y", str(settings.center_y),
+        "--center_z", str(settings.center_z), "--size_x", str(settings.size_x),
+        "--size_y", str(settings.size_y), "--size_z", str(settings.size_z),
+        "--cpu", str(settings.cpu), "--exhaustiveness", str(settings.exhaustiveness),
+        "--num_modes", str(settings.num_modes), "--energy_range", str(settings.energy_range),
+        "--min_rmsd", str(settings.min_rmsd), "--out", str(output_file),
+        "--log", str(vina_log),
+    ]
+    if settings.seed is not None:
+        command.extend(["--seed", str(settings.seed)])
+
+    started = time.monotonic()
+    started_at = datetime.now(timezone.utc).isoformat()
+    stdout = ""
+    stderr = ""
+    return_code = -1
+    status = "failed"
+    version: str | None = None
+    try:
+        try:
+            version = get_vina_version(binary)
+            completed = subprocess.run(
+                command, cwd=str(work), capture_output=True, text=True,
+                timeout=timeout_seconds, check=False, shell=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            stdout = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            runner_log.write_text(
+                f"Vina timed out after {timeout_seconds} seconds.\n\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
+                encoding="utf-8",
+            )
+            raise DockingTimeoutError(
+                f"Docking exceeded the {timeout_seconds}-second time limit. Logs are available in {work}."
+            ) from exc
+        except OSError as exc:
+            raise ConfigurationError(f"Could not start AutoDock Vina: {exc}") from exc
+
+        stdout = completed.stdout or ""
+        stderr = completed.stderr or ""
+        return_code = completed.returncode
+        runner_log.write_text(
+            f"COMMAND: {command!r}\n\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
+            encoding="utf-8",
+        )
+        if return_code != 0:
+            raise DockingExecutionError(
+                f"AutoDock Vina exited with code {return_code}. Review {runner_log} and {vina_log} for details."
+            )
+        if not output_file.exists() or output_file.stat().st_size == 0:
+            raise DockingExecutionError(
+                "AutoDock Vina returned success but did not create a non-empty docked pose file. "
+                f"Review {runner_log} and {vina_log}."
+            )
+        status = "completed"
+    except Exception:
+        elapsed = round(time.monotonic() - started, 3)
+        _write_report(
+            report_file, job_id, status, binary, version, receptor, ligand,
+            output_file, vina_log, runner_log, return_code, elapsed,
+            parse_affinities(stdout), stdout, stderr, settings, started_at,
+        )
+        raise
+
+    elapsed = round(time.monotonic() - started, 3)
+    affinities = parse_affinities(stdout)
+    _write_report(
+        report_file, job_id, status, binary, version, receptor, ligand,
+        output_file, vina_log, runner_log, return_code, elapsed,
+        affinities, stdout, stderr, settings, started_at,
+    )
+    return DockingResult(
+        job_id=job_id, status=status, vina_binary=binary, vina_version=version,
+        receptor=str(receptor), ligand=str(ligand), output_file=str(output_file),
+        vina_log=str(vina_log), runner_log=str(runner_log), report_file=str(report_file),
+        return_code=return_code, elapsed_seconds=elapsed, affinities=affinities,
+        stdout=stdout, stderr=stderr,
+    )
+
+
+def _write_report(
+    report_path: Path, job_id: str, status: str, binary: str, version: str | None,
+    receptor: Path, ligand: Path, output_file: Path, vina_log: Path,
+    runner_log: Path, return_code: int, elapsed: float,
+    affinities: Sequence[AffinityResult], stdout: str, stderr: str,
+    settings: DockingSettings, started_at: str,
+) -> None:
+    report = {
+        "schema_version": 1, "job_id": job_id, "status": status,
+        "started_at": started_at, "finished_at": datetime.now(timezone.utc).isoformat(),
+        "elapsed_seconds": elapsed,
+        "software": {"name": "AutoDock Vina", "binary": binary, "version": version},
+        "inputs": {
+            "receptor": {"path": str(receptor), "sha256": _sha256(receptor)},
+            "ligand": {"path": str(ligand), "sha256": _sha256(ligand)},
+        },
+        "settings": asdict(settings), "return_code": return_code,
+        "outputs": {
+            "poses": str(output_file) if output_file.exists() else None,
+            "vina_log": str(vina_log) if vina_log.exists() else None,
+            "runner_log": str(runner_log) if runner_log.exists() else None,
+        },
+        "affinities": [asdict(item) for item in affinities],
+        "stdout": stdout, "stderr": stderr,
+    }
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
