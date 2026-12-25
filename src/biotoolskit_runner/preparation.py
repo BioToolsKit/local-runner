@@ -44,7 +44,7 @@ def _import_rdkit() -> tuple[Any, Any]:
     except ImportError as exc:
         raise ConfigurationError(
             "RDKit is required for ligand preparation. Install the chemistry "
-            "dependencies with: python -m pip install -e ".[chemistry]""
+            "dependencies with: python -m pip install -e '.[chemistry]'.
         ) from exc
     return Chem, AllChem
 
@@ -55,7 +55,7 @@ def _get_meeko_version() -> str:
     except importlib.metadata.PackageNotFoundError as exc:
         raise ConfigurationError(
             "Meeko is required for PDBQT preparation. Install the chemistry "
-            "dependencies with: python -m pip install -e ".[chemistry]""
+            "dependencies with: python -m pip install -e '.[chemistry]'.
         ) from exc
 
 
@@ -142,6 +142,16 @@ def _new_output_path(value: str | Path, expected_suffix: str) -> Path:
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _ensure_auxiliary_paths_available(paths: list[Path]) -> None:
+    existing = [str(path) for path in paths if path.exists()]
+    if existing:
+        raise InputValidationError(
+            "Refusing to overwrite existing preparation files: "
+            + ", ".join(existing)
+            + ". Choose another output basename or move the previous files."
+        )
 
 
 def _run_meeko(
@@ -249,6 +259,7 @@ def prepare_receptor(
     log_file = output.with_suffix(".prepare.log")
     report_file = output.with_suffix(".prepare.json")
     metadata_file = output.with_name(output.stem + ".meeko.json")
+    _ensure_auxiliary_paths_available([log_file, report_file, metadata_file])
     binary = resolve_meeko_binary("receptor", meeko_binary)
     meeko_version = _get_meeko_version()
     command = [
@@ -388,6 +399,11 @@ def prepare_ligand_from_sdf(
     """Prepare exactly one molecule from SDF into a ligand PDBQT file."""
     source = _validate_input_file(input_file, "Ligand", {".sdf"})
     output = _new_output_path(output_file, ".pdbqt")
+    _ensure_auxiliary_paths_available([
+        output.with_suffix(".prepare.log"),
+        output.with_suffix(".prepare.json"),
+        output.with_name(output.stem + ".normalized.sdf"),
+    ])
     chem, _ = _import_rdkit()
     try:
         supplier = chem.SDMolSupplier(str(source), sanitize=True, removeHs=False)
@@ -429,6 +445,11 @@ def prepare_ligand_from_smiles(
     if not name or not name.strip():
         raise InputValidationError("Ligand name cannot be empty.")
     output = _new_output_path(output_file, ".pdbqt")
+    _ensure_auxiliary_paths_available([
+        output.with_suffix(".prepare.log"),
+        output.with_suffix(".prepare.json"),
+        output.with_name(output.stem + ".normalized.sdf"),
+    ])
     chem, _ = _import_rdkit()
     try:
         molecule = chem.MolFromSmiles(smiles.strip())
