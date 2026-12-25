@@ -69,6 +69,71 @@ def test_prepare_receptor_pdb_creates_pdbqt_json_and_report(tmp_path: Path):
     assert mocked.call_args.kwargs["shell"] is False
 
 
+def test_prepare_receptor_auto_falls_back_to_bundled_prody_parser(tmp_path: Path):
+    receptor = tmp_path / "interrupted_residue.pdb"
+    receptor.write_text(
+        "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\\nEND\\n",
+        encoding="utf-8",
+    )
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_receptor.py")
+    output = tmp_path / "out" / "receptor.pdbqt"
+
+    def rdkit_fails_prody_succeeds(command, **kwargs):
+        if "--read_pdb" in command:
+            return subprocess.CompletedProcess(
+                command, 1, "", "ValueError: interrupted residues in PDB"
+            )
+        assert "--read_with_prody" in command
+        write_meeko_output(command)
+        return subprocess.CompletedProcess(command, 0, "ProDy preparation complete\\n", "")
+
+    with patch(
+        "biotoolskit_runner.preparation.subprocess.run",
+        side_effect=rdkit_fails_prody_succeeds,
+    ) as mocked:
+        result = prepare_receptor(receptor, output, meeko_binary=meeko)
+
+    assert mocked.call_count == 2
+    assert "--read_pdb" in mocked.call_args_list[0].args[0]
+    assert "--read_with_prody" in mocked.call_args_list[1].args[0]
+    assert Path(result.output_file).is_file()
+    assert Path(result.metadata_file).is_file()
+    assert result.preparation_mode == "Meeko --read_with_prody (bundled ProDy PDB parser)"
+
+    report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
+    assert report["requested_parser"] == "auto"
+    assert report["selected_parser"] == "prody"
+    assert report["parser_attempts"] == [
+        {"parser": "rdkit", "status": "FAILED"},
+        {"parser": "prody", "status": "SUCCESS"},
+    ]
+    log = Path(result.log_file).read_text(encoding="utf-8")
+    assert "interrupted residues" in log
+    assert "PRODY PARSER: SUCCESS" in log
+
+
+def test_prepare_receptor_can_select_prody_directly(tmp_path: Path):
+    receptor = tmp_path / "receptor.pdb"
+    receptor.write_text(
+        "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\\nEND\\n",
+        encoding="utf-8",
+    )
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_receptor.py")
+    output = tmp_path / "receptor_prody.pdbqt"
+
+    with patch(
+        "biotoolskit_runner.preparation.subprocess.run",
+        side_effect=successful_meeko,
+    ) as mocked:
+        result = prepare_receptor(receptor, output, meeko_binary=meeko, parser="prody")
+
+    assert mocked.call_count == 1
+    command = mocked.call_args.args[0]
+    assert "--read_with_prody" in command
+    assert "--read_pdb" not in command
+    assert result.preparation_mode == "Meeko --read_with_prody (bundled ProDy PDB parser)"
+
+
 def test_prepare_smiles_generates_3d_explicit_hydrogen_sdf_then_pdbqt(tmp_path: Path):
     meeko = fake_meeko_script(tmp_path / "mk_prepare_ligand.py")
     output = tmp_path / "ethanol.pdbqt"
