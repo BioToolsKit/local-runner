@@ -111,6 +111,29 @@ def _number(row: dict[str, str], key: str, *, optional: bool = False) -> float |
     return number
 
 
+def _filter_ranked_csv(path: Path, rank_column: str, allowed_ranks: set[int]) -> None:
+    """Keep only the selected pocket ranks in a generated P2Rank CSV artifact."""
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as source:
+            reader = csv.DictReader(source)
+            if not reader.fieldnames or rank_column not in reader.fieldnames:
+                raise ValueError(f"P2Rank CSV is missing the {rank_column!r} rank column.")
+            with temporary.open("w", encoding="utf-8", newline="") as target:
+                writer = csv.DictWriter(target, fieldnames=reader.fieldnames)
+                writer.writeheader()
+                for row in reader:
+                    try:
+                        rank = int(row[rank_column])
+                    except (TypeError, ValueError):
+                        continue
+                    if rank in allowed_ranks:
+                        writer.writerow(row)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _parse_pockets(
     predictions_file: Path,
     points_file: Path,
@@ -328,7 +351,10 @@ class PocketJobManager:
                 points_target,
                 requested_margin=job.requested_margin,
                 ligand_dimension=job.ligand_dimension,
-            )
+            )[:job.max_pockets]
+            selected_ranks = {int(pocket["rank"]) for pocket in job.pockets}
+            _filter_ranked_csv(predictions_target, "rank", selected_ranks)
+            _filter_ranked_csv(points_target, "pocket", selected_ranks)
             job.files = sorted(
                 path.name for path in job_dir.iterdir()
                 if path.is_file() and path.name in _ALLOWED_POCKET_FILES
