@@ -130,23 +130,39 @@ def resolve_vina_binary(binary: str | Path | None = None) -> str:
     candidate = str(binary).strip() if binary is not None else ""
     if not candidate:
         candidate = os.environ.get("BIOTOOLSKIT_VINA_BIN", "").strip()
-    candidate = candidate or "vina"
-    candidate_path = Path(candidate).expanduser()
-    if candidate_path.parent != Path(".") or candidate_path.is_absolute():
-        resolved = candidate_path.resolve()
-        if not resolved.exists() or not resolved.is_file():
+    if candidate:
+        candidate_path = Path(candidate).expanduser()
+        if candidate_path.parent != Path(".") or candidate_path.is_absolute():
+            resolved = candidate_path.resolve()
+            if not resolved.exists() or not resolved.is_file():
+                raise ConfigurationError(
+                    f"AutoDock Vina executable was not found at: {resolved}. "
+                    "Install Vina or pass --vina-bin with its full path."
+                )
+            return str(resolved)
+        found = shutil.which(candidate)
+        if not found:
             raise ConfigurationError(
-                f"AutoDock Vina executable was not found at: {resolved}. "
-                "Install Vina or pass --vina-bin with its full path."
+                f"AutoDock Vina command '{candidate}' was not found on PATH."
             )
-        return str(resolved)
-    found = shutil.which(candidate)
-    if not found:
-        raise ConfigurationError(
-            "AutoDock Vina was not found on PATH. Install the Vina command-line "
-            "executable or set BIOTOOLSKIT_VINA_BIN to its full path."
-        )
-    return str(Path(found).resolve())
+        return str(Path(found).resolve())
+
+    # Prefer an existing PATH installation, then BioToolsKit's persistent
+    # per-user installation. This keeps the executable outside the Python venv.
+    found = shutil.which("vina")
+    if found:
+        return str(Path(found).resolve())
+    if os.name == "nt":
+        from .vina_installer import default_vina_path
+
+        managed_binary = default_vina_path()
+        if managed_binary.is_file():
+            return str(managed_binary.resolve())
+    raise ConfigurationError(
+        "AutoDock Vina was not found on PATH or in BioToolsKit's default tools "
+        "directory. Run 'biotoolskit-runner install-vina' or set "
+        "BIOTOOLSKIT_VINA_BIN to its full path."
+    )
 
 
 def get_vina_version(binary: str | Path, timeout_seconds: int = 15) -> str:
