@@ -1,23 +1,27 @@
-"""Secure localhost API bootstrap for BioToolsKit Local Runner.
-
-This first API milestone intentionally exposes connectivity and pairing only.
-Scientific job submission remains disabled until job isolation and cancellation
-are implemented.
-"""
+"""Secure localhost API for pairing and isolated local molecular-docking jobs."""
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 import json
+import math
+import os
+import re
 import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__
+from .jobs import MAX_JOB_TIMEOUT_SECONDS, DockingJobManager, JobArtifactNotFoundError, JobBusyError, JobConflictError, JobNotFoundError
+from .vina import DockingSettings, _validate_settings
 
 DEFAULT_ALLOWED_ORIGIN = "https://biotoolskit.github.io"
 MAX_JSON_BYTES = 16 * 1024
+MAX_JOB_JSON_BYTES = 24 * 1024 * 1024
 PAIRING_TTL_SECONDS = 300
 MAX_PAIRING_ATTEMPTS = 5
 
@@ -61,6 +65,7 @@ class LocalRunnerHTTPServer(ThreadingHTTPServer):
         allowed_origin: str = DEFAULT_ALLOWED_ORIGIN,
         port: int = 0,
         pairing_code: str | None = None,
+        job_manager: DockingJobManager | None = None,
     ) -> None:
         if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
             raise ValueError("Port must be an integer from 0 to 65535.")
@@ -72,6 +77,7 @@ class LocalRunnerHTTPServer(ThreadingHTTPServer):
         self._pairing_attempts = 0
         self._auth_token: str | None = None
         self._state_lock = threading.Lock()
+        self.job_manager = job_manager or DockingJobManager()
         super().__init__(("127.0.0.1", port), _RequestHandler)
 
     @property
@@ -111,6 +117,21 @@ class _RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_file(self, path: Path, filename: str) -> None:
+        size = path.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Disposition", "attachment; filename=" + filename)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Vary", "Origin")
+        if self.headers.get("Origin") == self.server.allowed_origin:
+            self.send_header("Access-Control-Allow-Origin", self.server.allowed_origin)
+        self.end_headers()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                self.wfile.write(chunk)
     def _send_empty(self, status: int = 204) -> None:
         self.send_response(status)
         self.send_header("Content-Length", "0")
@@ -134,7 +155,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _read_json(self) -> dict[str, object] | None:
+    def _read_json(self, max_bytes: int = MAX_JSON_BYTES) -> dict[str, object] | None:
         if self.headers.get("Transfer-Encoding"):
             self.close_connection = True
             self._send_json(400, {"error": "transfer_encoding_not_supported"})
@@ -153,7 +174,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._send_json(411, {"error": "content_length_required"})
             return None
-        if length > MAX_JSON_BYTES:
+        if length > max_bytes:
             self.close_connection = True
             self._send_json(413, {"error": "request_body_too_large"})
             return None
