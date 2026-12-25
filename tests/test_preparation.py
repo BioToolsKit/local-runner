@@ -72,7 +72,7 @@ def test_prepare_receptor_pdb_creates_pdbqt_json_and_report(tmp_path: Path):
 def test_prepare_receptor_auto_falls_back_to_bundled_prody_parser(tmp_path: Path):
     receptor = tmp_path / "interrupted_residue.pdb"
     receptor.write_text(
-        "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\\nEND\\n",
+        "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\nEND\n",
         encoding="utf-8",
     )
     meeko = fake_meeko_script(tmp_path / "mk_prepare_receptor.py")
@@ -85,7 +85,7 @@ def test_prepare_receptor_auto_falls_back_to_bundled_prody_parser(tmp_path: Path
             )
         assert "--read_with_prody" in command
         write_meeko_output(command)
-        return subprocess.CompletedProcess(command, 0, "ProDy preparation complete\\n", "")
+        return subprocess.CompletedProcess(command, 0, "ProDy preparation complete\n", "")
 
     with patch(
         "biotoolskit_runner.preparation.subprocess.run",
@@ -115,7 +115,7 @@ def test_prepare_receptor_auto_falls_back_to_bundled_prody_parser(tmp_path: Path
 def test_prepare_receptor_can_select_prody_directly(tmp_path: Path):
     receptor = tmp_path / "receptor.pdb"
     receptor.write_text(
-        "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\\nEND\\n",
+        "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\nEND\n",
         encoding="utf-8",
     )
     meeko = fake_meeko_script(tmp_path / "mk_prepare_receptor.py")
