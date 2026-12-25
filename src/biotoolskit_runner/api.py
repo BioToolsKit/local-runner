@@ -536,6 +536,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 ],
                 "job_submission_enabled": True,
                 "preparation_submission_enabled": True,
+                "structure_inspection_enabled": True,
                 "pocket_prediction_enabled": p2rank_info["installed"],
                 "pocket_prediction": {
                     **p2rank_info,
