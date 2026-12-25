@@ -23,3 +23,7 @@ class DockingTimeoutError(DockingExecutionError):
 
 class PreparationExecutionError(RunnerError):
     """Meeko or RDKit could not prepare a receptor or ligand."""
+
+
+class PreparationTimeoutError(PreparationExecutionError):
+    """Meeko exceeded the configured preparation time limit."""
