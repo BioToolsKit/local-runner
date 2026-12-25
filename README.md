@@ -354,7 +354,7 @@ Start it from the activated runner environment with:
     biotoolskit-runner serve
 
 The terminal prints the chosen localhost URL and a one-time pairing code. The
-code expires after five minutes, is accepted once, and is never placed in a URL
+code expires after ten minutes, is accepted once, and is never placed in a URL
 or written to request logs. The browser client must send the exact configured
 website Origin. The default is https://biotoolskit.github.io.
 
