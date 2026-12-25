@@ -22,7 +22,7 @@ def test_prepare_ligand_smiles_cli_arguments():
     assert args.command == "prepare-ligand"
     assert args.smiles == "CCO"
     assert args.name == "ethanol"
-    assert args.optimize is False
+    assert args.no_optimize is False
 
 
 def test_prepare_ligand_sdf_cli_arguments():
