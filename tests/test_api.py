@@ -154,6 +154,11 @@ def test_pairing_is_one_time_and_capabilities_require_bearer_token(api_server):
     assert payload["stage"] == "job_execution_v1"
     assert payload["job_submission_enabled"] is True
     assert "submit_docking" in payload["operations"]
+    assert isinstance(payload["resources"]["logical_cpu_count"], int)
+    assert payload["resources"]["logical_cpu_count"] >= 1
+    assert payload["resources"]["max_job_cpu"] == max(
+        1, min(8, payload["resources"]["logical_cpu_count"])
+    )
 
     status, payload, _ = request(api_server, "POST", "/v1/pair", body={"code": PAIR_CODE})
     assert status == 409

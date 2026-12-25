@@ -388,9 +388,12 @@ to 24 MiB.
 
 The required settings keys are center_x, center_y, center_z, size_x, size_y,
 and size_z. Optional keys are cpu, exhaustiveness, num_modes, energy_range,
-min_rmsd, and seed. The API validates finite numeric values and bounds: box
-centers within ±1000 Å, each box dimension from 1–50 Å, CPU from 1 to at most
-8 cores (and never above the detected logical CPU count), exhaustiveness 1–32,
+min_rmsd, and seed. The API reports the detected logical CPU count and the effective job CPU
+limit in the authenticated capabilities response. The website uses that local
+runner value as the CPU-thread input maximum. The API validates finite numeric
+values and bounds: box centers within ±1000 Å, each box dimension from 1–50 Å,
+CPU from 1 to at most 8 cores (and never above the detected logical CPU count),
+exhaustiveness 1–32,
 modes 1–20, energy range 0–10, and minimum RMSD 0–5. The runner enforces a
 one-hour maximum execution time and allows only one queued or running job.
 

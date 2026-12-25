@@ -368,7 +368,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     "job_status", "cancel_job", "download_artifact", "cleanup_job",
                 ],
                 "job_submission_enabled": True,
+                "resources": {
+                    "logical_cpu_count": max(1, os.cpu_count() or 1),
+                    "max_job_cpu": max(1, min(8, os.cpu_count() or 1)),
+                },
                 "message": "Local PDBQT docking jobs are enabled.",
+
             })
             return
 
