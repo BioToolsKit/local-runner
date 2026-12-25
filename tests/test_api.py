@@ -465,8 +465,11 @@ def test_capabilities_advertise_supported_preparation_formats(api_server):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert status == 200
+    assert "inspect_structure" in payload["operations"]
     assert "prepare_receptor" in payload["operations"]
     assert "prepare_ligand" in payload["operations"]
+    assert payload["preparation"]["inspection_formats"]["receptor"] == ["pdb", "cif", "mmcif"]
+    assert payload["preparation"]["inspection_formats"]["ligand"] == ["sdf", "smiles"]
     assert payload["preparation"]["receptor_formats"] == ["pdb"]
     assert payload["preparation"]["ligand_file_formats"] == ["sdf"]
     assert payload["preparation"]["ligand_text_formats"] == ["smiles"]
@@ -767,3 +770,84 @@ def test_pocket_prediction_api_runs_locally_returns_boxes_and_cleans_up(api_serv
     )
     assert status == 200
     assert cleaned == {"pocket_prediction_id": pocket_id, "deleted": True}
+
+
+def test_structure_inspection_endpoint_requires_pairing(api_server):
+    body = {
+        "structure_type": "ligand",
+        "input_format": "smiles",
+        "smiles": "CCO",
+    }
+    status, payload, _ = request(api_server, "POST", "/v1/structures/inspect", body=body)
+    assert status == 401
+    assert payload["error"] == "pairing_required"
+
+
+def test_structure_inspection_endpoint_inspects_ligand_smiles_locally(api_server):
+    token = _pair_token(api_server)
+    status, payload, _ = request(
+        api_server,
+        "POST",
+        "/v1/structures/inspect",
+        body={
+            "structure_type": "ligand",
+            "input_format": "smiles",
+            "filename": "ethanol",
+            "smiles": "CCO",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 200
+    inspection = payload["inspection"]
+    assert inspection["structure_type"] == "ligand"
+    assert inspection["molecular_formula"] == "C2H6O"
+    assert inspection["heavy_atom_count"] == 3
+    assert inspection["assessment"]["structure_modified"] is False
+
+
+def test_structure_inspection_endpoint_inspects_original_pdb_without_modifying_it(api_server):
+    token = _pair_token(api_server)
+    pdb = (
+        "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N  \\n"
+        "ATOM      2  CA  ALA A   1       1.000   0.000   0.000  1.00 20.00           C  \\n"
+        "ATOM      3  C   ALA A   1       2.000   0.000   0.000  1.00 20.00           C  \\n"
+        "ATOM      4  O   ALA A   1       3.000   0.000   0.000  1.00 20.00           O  \\n"
+        "TER\\nEND\\n"
+    ).encode("ascii")
+    status, payload, _ = request(
+        api_server,
+        "POST",
+        "/v1/structures/inspect",
+        body={
+            "structure_type": "receptor",
+            "input_format": "pdb",
+            "filename": "receptor.pdb",
+            "file_base64": base64.b64encode(pdb).decode("ascii"),
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 200
+    inspection = payload["inspection"]
+    assert inspection["structure_type"] == "receptor"
+    assert inspection["input_format"] == "pdb"
+    assert inspection["filename"] == "receptor.pdb"
+    assert inspection["summary"]["polymer_residue_count"] == 1
+    assert inspection["assessment"]["structure_modified"] is False
+
+
+def test_structure_inspection_endpoint_rejects_extra_fields(api_server):
+    token = _pair_token(api_server)
+    status, payload, _ = request(
+        api_server,
+        "POST",
+        "/v1/structures/inspect",
+        body={
+            "structure_type": "ligand",
+            "input_format": "smiles",
+            "smiles": "CCO",
+            "local_path": "C:/should/not/be/accepted.sdf",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 400
+    assert payload["error"] == "invalid_structure_inspection_request"
