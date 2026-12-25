@@ -62,11 +62,11 @@ python -m pip install -e ".[test]"
 
 For a fresh Windows x86-64 installation, clone the repository and run the included setup script:
 
-\`\`\`bat
+```bat
 git clone https://github.com/BioToolsKit/local-runner.git
 cd /d local-runner
 setup_windows.bat
-\`\`\`
+```
 
 The setup script:
 1. Creates a Python 3.11 virtual environment if one does not already exist.
@@ -76,9 +76,9 @@ The setup script:
 
 Vina is deliberately stored **outside the Python virtual environment**, so recreating .venv will not remove it. Its default per-user location is:
 
-\`\`\`text
+```text
 %LOCALAPPDATA%\BioToolsKit\tools\AutoDock-Vina\1.2.7\vina.exe
-\`\`\`
+```
 
 This normally resolves to a folder under C:\Users\<your-user>\AppData\Local. It does not require administrator permissions. The runner automatically searches this managed location after checking the system PATH, so no environment variable needs to be configured for the default installation.
 
@@ -86,7 +86,7 @@ This normally resolves to a folder under C:\Users\<your-user>\AppData\Local. It 
 
 If you prefer to run the commands yourself, use **Command Prompt** (the prompt looks like C:\Users\...>) and run each command on its own line:
 
-\`\`\`bat
+```bat
 cd /d C:\Users\%USERNAME%\local-runner
 py -0p
 py -3.11 -m venv .venv
@@ -99,7 +99,7 @@ biotoolskit-runner install-vina
 set "BIOTOOLSKIT_VINA_BIN="
 biotoolskit-runner check --chemistry
 python -m pytest
-\`\`\`
+```
 
 Use a registered 64-bit CPython 3.11 installation. python --version should report Python 3.11.x, and the first path from where python should point to .venv\Scripts\python.exe. Do not use the Python bundled with UCSF Chimera or another application.
 
