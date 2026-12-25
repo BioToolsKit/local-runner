@@ -808,11 +808,11 @@ def test_structure_inspection_endpoint_inspects_ligand_smiles_locally(api_server
 def test_structure_inspection_endpoint_inspects_original_pdb_without_modifying_it(api_server):
     token = _pair_token(api_server)
     pdb = (
-        "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N  \\n"
-        "ATOM      2  CA  ALA A   1       1.000   0.000   0.000  1.00 20.00           C  \\n"
-        "ATOM      3  C   ALA A   1       2.000   0.000   0.000  1.00 20.00           C  \\n"
-        "ATOM      4  O   ALA A   1       3.000   0.000   0.000  1.00 20.00           O  \\n"
-        "TER\\nEND\\n"
+        "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N  \n"
+        "ATOM      2  CA  ALA A   1       1.000   0.000   0.000  1.00 20.00           C  \n"
+        "ATOM      3  C   ALA A   1       2.000   0.000   0.000  1.00 20.00           C  \n"
+        "ATOM      4  O   ALA A   1       3.000   0.000   0.000  1.00 20.00           O  \n"
+        "TER\nEND\n"
     ).encode("ascii")
     status, payload, _ = request(
         api_server,
