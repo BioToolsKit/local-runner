@@ -344,7 +344,7 @@ def test_job_submit_status_and_artifact_download(api_server, tmp_path):
     def fake_run_vina(receptor, ligand, settings, **kwargs):
         run_directory = Path(kwargs["workdir"])
         run_directory.mkdir()
-        (run_directory / "docked_poses.pdbqt").write_text("MODEL 1\nENDMDL\n", encoding="utf-8")
+        (run_directory / "docked_poses.pdbqt").write_bytes(b"MODEL 1\nENDMDL\n")
         (run_directory / "vina.log").write_text("mock Vina output\n", encoding="utf-8")
         (run_directory / "runner.log").write_text("mock runner log\n", encoding="utf-8")
         (run_directory / "run.json").write_text('{"status":"completed"}', encoding="utf-8")
