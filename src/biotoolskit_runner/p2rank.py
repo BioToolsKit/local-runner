@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import csv
+import gzip
 import hashlib
+import math
 import json
 import os
 import platform
@@ -309,6 +312,50 @@ def _to_git_bash_path(path: Path, cygpath: str) -> str:
     return result.stdout.strip()
 
 
+def _convert_sas_points_pdb_gz(points_pdb_gz: Path, points_csv: Path) -> int:
+    """Convert P2Rank 2.5.1 visualization SAS points to a ranked CSV.
+
+    P2Rank stores the pocket rank in the PDB residue-sequence field (columns
+    23-26) and the predicted ligandability score in the B-factor field
+    (columns 61-66). Points assigned to no pocket have rank 0 and are omitted.
+    """
+    points_csv.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    try:
+        with gzip.open(points_pdb_gz, "rt", encoding="ascii", errors="replace") as source:
+            with points_csv.open("w", encoding="utf-8", newline="") as target:
+                writer = csv.writer(target)
+                writer.writerow(("x", "y", "z", "score", "pocket"))
+                for line in source:
+                    if not line.startswith(("ATOM  ", "HETATM")) or len(line) < 66:
+                        continue
+                    try:
+                        pocket = int(line[22:26].strip() or "0")
+                        x = float(line[30:38])
+                        y = float(line[38:46])
+                        z = float(line[46:54])
+                        score_text = line[60:66].strip()
+                        score = float(score_text) if score_text else 0.0
+                    except ValueError:
+                        continue
+                    if pocket <= 0 or not all(math.isfinite(value) for value in (x, y, z, score)):
+                        continue
+                    writer.writerow((f"{x:.3f}", f"{y:.3f}", f"{z:.3f}", f"{score:.4f}", pocket))
+                    count += 1
+    except (OSError, EOFError) as exc:
+        points_csv.unlink(missing_ok=True)
+        raise P2RankExecutionError(
+            f"Could not read P2Rank SAS-points file {points_pdb_gz.name}: {exc}"
+        ) from exc
+
+    if count == 0:
+        points_csv.unlink(missing_ok=True)
+        raise P2RankExecutionError(
+            "P2Rank produced a SAS-points PDB, but it contained no points assigned to a predicted pocket."
+        )
+    return count
+
+
 def run_p2rank_prediction(
     input_file: str | Path,
     output_directory: str | Path,
@@ -334,8 +381,7 @@ def run_p2rank_prediction(
 
     args = [
         "predict", "-f", str(source), "-o", str(outdir),
-        "-export_points", "1", "-export_points_format", "csv",
-        "-pred_max_pockets", str(max_pockets), "-visualizations", "0",
+        "-visualizations", "1",
     ]
     if profile == "alphafold":
         args.extend(["-c", "alphafold"])
@@ -355,16 +401,14 @@ def run_p2rank_prediction(
             # no user-provided path, chain identifier, or profile is interpolated.
             script = (
                 'cd "$1" || exit 20; '
-                'args=(predict -f "$2" -o "$3" -export_points 1 '
-                '-export_points_format csv -pred_max_pockets "$4" -visualizations 0); '
-                'if [ "$5" = "alphafold" ]; then args+=(-c alphafold); fi; '
-                'if [ -n "$6" ]; then args+=(-chains "$6"); fi; '
+                'args=(predict -f "$2" -o "$3" -visualizations 1); '
+                'if [ "$4" = "alphafold" ]; then args+=(-c alphafold); fi; '
+                'if [ -n "$5" ]; then args+=(-chains "$5"); fi; '
                 'bash ./prank "${args[@]}"'
             )
             command = [
                 bash, "-lc", script, "biotoolskit-dock",
-                bash_root, bash_source, bash_out, str(max_pockets),
-                profile, chains or "",
+                bash_root, bash_source, bash_out, profile, chains or "",
             ]
             shell = False
         else:
@@ -409,11 +453,11 @@ def run_p2rank_prediction(
                 "P2Rank finished without a unique pocket-predictions CSV. Inspect the run log."
             )
     if not points_file.is_file():
-        candidates = list(outdir.rglob("*_points.csv"))
-        if len(candidates) == 1:
-            points_file = candidates[0]
-        else:
+        candidates = list(outdir.rglob("*_points.pdb.gz"))
+        if len(candidates) != 1:
             raise P2RankExecutionError(
-                "P2Rank finished without a unique SAS-points CSV. Enable -export_points or inspect the run log."
+                "P2Rank finished without a unique visualizations/data/*_points.pdb.gz file. "
+                "Check the P2Rank run log and confirm visualization output is enabled."
             )
+        _convert_sas_points_pdb_gz(candidates[0], points_file)
     return prediction_file, points_file, str(log_file)
