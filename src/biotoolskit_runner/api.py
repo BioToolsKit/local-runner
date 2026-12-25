@@ -24,11 +24,20 @@ from .jobs import (
     JobConflictError,
     JobNotFoundError,
 )
+from .preparation_jobs import (
+    MAX_PREPARATION_INPUT_BYTES,
+    PreparationArtifactNotFoundError,
+    PreparationBusyError,
+    PreparationConflictError,
+    PreparationJobManager,
+    PreparationNotFoundError,
+)
 from .vina import DockingSettings, _validate_settings
 
 DEFAULT_ALLOWED_ORIGIN = "https://biotoolskit.github.io"
 MAX_JSON_BYTES = 16 * 1024
 MAX_JOB_JSON_BYTES = 24 * 1024 * 1024
+MAX_PREPARATION_JSON_BYTES = 12 * 1024 * 1024
 PAIRING_TTL_SECONDS = 600
 MAX_PAIRING_ATTEMPTS = 5
 
@@ -154,6 +163,80 @@ def _parse_job_request(
     return receptor_bytes, ligand_bytes, settings
 
 
+
+
+def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
+    """Validate the small, explicit set of local structure-preparation inputs."""
+    structure_type = payload.get("structure_type")
+    input_format = payload.get("input_format")
+    if structure_type not in {"receptor", "ligand"}:
+        raise ValueError("structure_type must be 'receptor' or 'ligand'.")
+
+    if structure_type == "receptor":
+        allowed = {"structure_type", "input_format", "file_base64", "parser"}
+        required = {"structure_type", "input_format", "file_base64"}
+        if set(payload) - allowed or not required.issubset(payload):
+            raise ValueError("Receptor preparation accepts structure_type, input_format, file_base64, and optional parser.")
+        if input_format != "pdb":
+            raise ValueError("This preparation release accepts receptor PDB files only. mmCIF support is planned.")
+        parser = payload.get("parser", "auto")
+        if parser not in {"auto", "rdkit", "prody"}:
+            raise ValueError("parser must be auto, rdkit, or prody.")
+        return {
+            "structure_type": "receptor",
+            "input_format": "pdb",
+            "data": _decode_file_field(
+                payload["file_base64"], "file_base64", MAX_PREPARATION_INPUT_BYTES
+            ),
+            "parser": parser,
+        }
+
+    if input_format == "sdf":
+        allowed = {"structure_type", "input_format", "file_base64", "seed", "optimize"}
+        required = {"structure_type", "input_format", "file_base64"}
+        if set(payload) - allowed or not required.issubset(payload):
+            raise ValueError("SDF ligand preparation accepts structure_type, input_format, file_base64, and optional seed/optimize.")
+        seed = _integer(payload.get("seed", 2026), "seed", 1, 2_147_483_647)
+        optimize = payload.get("optimize", True)
+        if not isinstance(optimize, bool):
+            raise ValueError("optimize must be true or false.")
+        return {
+            "structure_type": "ligand",
+            "input_format": "sdf",
+            "data": _decode_file_field(
+                payload["file_base64"], "file_base64", MAX_PREPARATION_INPUT_BYTES
+            ),
+            "seed": seed,
+            "optimize": optimize,
+        }
+
+    if input_format == "smiles":
+        allowed = {"structure_type", "input_format", "smiles", "name", "seed", "optimize"}
+        required = {"structure_type", "input_format", "smiles"}
+        if set(payload) - allowed or not required.issubset(payload):
+            raise ValueError("SMILES preparation accepts structure_type, input_format, smiles, and optional name/seed/optimize.")
+        smiles = payload["smiles"]
+        name = payload.get("name", "ligand")
+        seed = _integer(payload.get("seed", 2026), "seed", 1, 2_147_483_647)
+        optimize = payload.get("optimize", True)
+        if not isinstance(smiles, str) or not smiles.strip() or len(smiles) > 8192:
+            raise ValueError("smiles must be a non-empty string of at most 8192 characters.")
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise ValueError("name must contain 1 to 100 characters.")
+        if not isinstance(optimize, bool):
+            raise ValueError("optimize must be true or false.")
+        return {
+            "structure_type": "ligand",
+            "input_format": "smiles",
+            "smiles": smiles,
+            "name": name,
+            "seed": seed,
+            "optimize": optimize,
+        }
+
+    raise ValueError("Ligand input_format must be 'sdf' or 'smiles'.")
+
+
 class LocalRunnerHTTPServer(ThreadingHTTPServer):
     """Threaded HTTP server bound exclusively to IPv4 loopback."""
 
@@ -167,6 +250,7 @@ class LocalRunnerHTTPServer(ThreadingHTTPServer):
         port: int = 0,
         pairing_code: str | None = None,
         job_manager: DockingJobManager | None = None,
+        preparation_manager: PreparationJobManager | None = None,
     ) -> None:
         if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
             raise ValueError("Port must be an integer from 0 to 65535.")
@@ -179,6 +263,8 @@ class LocalRunnerHTTPServer(ThreadingHTTPServer):
         self._auth_token: str | None = None
         self._state_lock = threading.Lock()
         self.job_manager = job_manager or DockingJobManager()
+        self.preparation_manager = preparation_manager or PreparationJobManager(root=self.job_manager.root)
+        self._operation_lock = threading.Lock()
         super().__init__(("127.0.0.1", port), _RequestHandler)
 
     @property
@@ -354,6 +440,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "status": "ready",
                 "paired": paired,
                 "job_submission_enabled": True,
+                "preparation_submission_enabled": True,
             })
             return
         if path == "/v1/capabilities":
@@ -366,8 +453,19 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "operations": [
                     "health", "pair", "capabilities", "submit_docking",
                     "job_status", "cancel_job", "download_artifact", "cleanup_job",
+                    "prepare_receptor", "prepare_ligand", "preparation_status",
+                    "download_preparation_artifact", "cleanup_preparation",
                 ],
                 "job_submission_enabled": True,
+                "preparation_submission_enabled": True,
+                "preparation": {
+                    "receptor_formats": ["pdb"],
+                    "ligand_file_formats": ["sdf"],
+                    "ligand_text_formats": ["smiles"],
+                    "maximum_input_bytes": MAX_PREPARATION_INPUT_BYTES,
+                    "pH_enumeration": False,
+                    "pocket_prediction": False,
+                },
                 "resources": {
                     "logical_cpu_count": max(1, os.cpu_count() or 1),
                     "max_job_cpu": max(1, min(8, os.cpu_count() or 1)),
@@ -375,6 +473,37 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "message": "Local PDBQT docking jobs are enabled.",
 
             })
+            return
+
+        preparation_status_match = re.fullmatch(r"/v1/preparations/([0-9a-f]{32})", path)
+        if preparation_status_match:
+            if not self._authorized():
+                return
+            try:
+                self._send_json(
+                    200, self.server.preparation_manager.get(preparation_status_match.group(1))
+                )
+            except PreparationNotFoundError as exc:
+                self._send_json(404, {"error": "preparation_not_found", "message": str(exc)})
+            return
+
+        preparation_file_match = re.fullmatch(
+            r"/v1/preparations/([0-9a-f]{32})/files/([A-Za-z0-9._-]+)", path
+        )
+        if preparation_file_match:
+            if not self._authorized():
+                return
+            try:
+                artifact_path, filename = self.server.preparation_manager.artifact(
+                    preparation_file_match.group(1), preparation_file_match.group(2)
+                )
+                self._send_file(artifact_path, filename)
+            except PreparationNotFoundError as exc:
+                self._send_json(404, {"error": "preparation_not_found", "message": str(exc)})
+            except PreparationArtifactNotFoundError as exc:
+                self._send_json(404, {"error": "preparation_artifact_not_found", "message": str(exc)})
+            except PreparationConflictError as exc:
+                self._send_json(409, {"error": "preparation_not_completed", "message": str(exc)})
             return
 
         status_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})", path)
@@ -453,6 +582,54 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"paired": True, "token_type": "Bearer", "token": token})
             return
 
+        if path == "/v1/preparations":
+            if not self._authorized():
+                self.close_connection = True
+                return
+            payload = self._read_json(MAX_PREPARATION_JSON_BYTES)
+            if payload is None:
+                return
+            try:
+                request_data = _parse_preparation_request(payload)
+                with self.server._operation_lock:
+                    if self.server.job_manager.is_busy():
+                        raise PreparationBusyError(
+                            "A docking job is active. Wait for it to finish before preparing another structure."
+                        )
+                    if request_data["structure_type"] == "receptor":
+                        preparation = self.server.preparation_manager.submit_receptor(
+                            request_data["data"], parser=request_data["parser"]
+                        )
+                    elif request_data["input_format"] == "sdf":
+                        preparation = self.server.preparation_manager.submit_ligand_sdf(
+                            request_data["data"],
+                            seed=request_data["seed"],
+                            optimize=request_data["optimize"],
+                        )
+                    else:
+                        preparation = self.server.preparation_manager.submit_ligand_smiles(
+                            request_data["smiles"],
+                            name=request_data["name"],
+                            seed=request_data["seed"],
+                            optimize=request_data["optimize"],
+                        )
+            except PreparationBusyError as exc:
+                self._send_json(409, {"error": "preparation_busy", "message": str(exc)})
+                return
+            except (ValueError, TypeError, binascii.Error) as exc:
+                self._send_json(400, {"error": "invalid_preparation_request", "message": str(exc)})
+                return
+            except OSError as exc:
+                self._send_json(500, {"error": "preparation_storage_error", "message": str(exc)})
+                return
+            preparation_id = str(preparation["preparation_id"])
+            self._send_json(202, {
+                "preparation": preparation,
+                "status_url": f"/v1/preparations/{preparation_id}",
+                "files_url": f"/v1/preparations/{preparation_id}/files",
+            })
+            return
+
         if path == "/v1/jobs":
             if not self._authorized():
                 self.close_connection = True
@@ -462,12 +639,17 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 receptor_bytes, ligand_bytes, settings = _parse_job_request(payload)
-                job = self.server.job_manager.submit(
-                    receptor_bytes,
-                    ligand_bytes,
-                    settings,
-                    timeout_seconds=MAX_JOB_TIMEOUT_SECONDS,
-                )
+                with self.server._operation_lock:
+                    if self.server.preparation_manager.is_busy():
+                        raise JobBusyError(
+                            "A structure-preparation task is active. Wait for it to finish before docking."
+                        )
+                    job = self.server.job_manager.submit(
+                        receptor_bytes,
+                        ligand_bytes,
+                        settings,
+                        timeout_seconds=MAX_JOB_TIMEOUT_SECONDS,
+                    )
             except JobBusyError as exc:
                 self._send_json(409, {"error": "runner_busy", "message": str(exc)})
                 return
@@ -483,6 +665,28 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "status_url": f"/v1/jobs/{job_id}",
                 "cancel_url": f"/v1/jobs/{job_id}/cancel",
             })
+            return
+
+        preparation_cleanup_match = re.fullmatch(
+            r"/v1/preparations/([0-9a-f]{32})/cleanup", path
+        )
+        if preparation_cleanup_match:
+            if not self._authorized():
+                self.close_connection = True
+                return
+            if not self._require_empty_body():
+                return
+            try:
+                self._send_json(
+                    200,
+                    self.server.preparation_manager.cleanup(preparation_cleanup_match.group(1)),
+                )
+            except PreparationNotFoundError as exc:
+                self._send_json(404, {"error": "preparation_not_found", "message": str(exc)})
+            except PreparationConflictError as exc:
+                self._send_json(409, {"error": "preparation_cannot_be_deleted", "message": str(exc)})
+            except OSError as exc:
+                self._send_json(500, {"error": "preparation_cleanup_failed", "message": str(exc)})
             return
 
         cleanup_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})/cleanup", path)
@@ -529,6 +733,7 @@ def create_local_server(
     port: int = 0,
     pairing_code: str | None = None,
     job_manager: DockingJobManager | None = None,
+    preparation_manager: PreparationJobManager | None = None,
 ) -> LocalRunnerHTTPServer:
     """Create (but do not start) a loopback-only API server."""
     return LocalRunnerHTTPServer(
@@ -536,6 +741,7 @@ def create_local_server(
         port=port,
         pairing_code=pairing_code,
         job_manager=job_manager,
+        preparation_manager=preparation_manager,
     )
 
 
@@ -551,7 +757,7 @@ def serve_local_api(
     print(f"Allowed website origin: {server.allowed_origin}")
     print(f"One-time pairing code (valid for {PAIRING_TTL_SECONDS // 60} minutes):")
     print(server.pairing_code_for_display)
-    print("Press Ctrl+C to stop. One local docking job can run at a time.", flush=True)
+    print("Press Ctrl+C to stop. One local docking or preparation task can run at a time.", flush=True)
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:

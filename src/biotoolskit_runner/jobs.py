@@ -104,6 +104,11 @@ class DockingJobManager:
         self._lock = threading.RLock()
         self._jobs: dict[str, _Job] = {}
 
+    def is_busy(self) -> bool:
+        """Return whether a docking task is queued or running."""
+        with self._lock:
+            return any(job.status in {"queued", "running"} for job in self._jobs.values())
+
     def submit(
         self,
         receptor_bytes: bytes,
