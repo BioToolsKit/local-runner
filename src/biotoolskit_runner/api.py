@@ -523,7 +523,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {
                 "api_version": 1,
                 "runner_version": __version__,
-                "stage": "local_pocket_discovery_v1",
+                "stage": "job_execution_v1",
                 "operations": [
                     "health", "pair", "capabilities", "submit_docking",
                     "job_status", "cancel_job", "download_artifact", "cleanup_job",
