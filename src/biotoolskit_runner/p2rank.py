@@ -351,7 +351,7 @@ def run_p2rank_prediction(
                 '-export_points_format csv -pred_max_pockets "$4" -visualizations 0); '
                 'if [ "$5" = "alphafold" ]; then args+=(-c alphafold); fi; '
                 'if [ -n "$6" ]; then args+=(-chains "$6"); fi; '
-                './prank "\\${args[@]}"'
+                './prank "${args[@]}"'
             )
             command = [
                 bash, "-lc", script, "biotoolskit-dock",
