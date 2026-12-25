@@ -16,7 +16,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__
-from .jobs import MAX_JOB_TIMEOUT_SECONDS, DockingJobManager, JobArtifactNotFoundError, JobBusyError, JobConflictError, JobNotFoundError
+from .jobs import (
+    MAX_JOB_TIMEOUT_SECONDS,
+    DockingJobManager,
+    JobArtifactNotFoundError,
+    JobBusyError,
+    JobConflictError,
+    JobNotFoundError,
+)
 from .vina import DockingSettings, _validate_settings
 
 DEFAULT_ALLOWED_ORIGIN = "https://biotoolskit.github.io"
@@ -56,7 +63,10 @@ def validate_allowed_origin(origin: str) -> str:
 def _number(value: object, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a number.")
-    number = float(value)
+    try:
+        number = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number.") from exc
     if not math.isfinite(number):
         raise ValueError(f"{name} must be finite.")
     return number
