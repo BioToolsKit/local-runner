@@ -53,6 +53,97 @@ def validate_allowed_origin(origin: str) -> str:
     )
 
 
+def _number(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number.")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite.")
+    return number
+
+
+def _integer(value: object, name: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer.")
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}.")
+    return value
+
+
+def _decode_file_field(value: object, name: str, max_bytes: int) -> bytes:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{name} must be a non-empty base64 string.")
+    if len(value) > ((max_bytes + 2) // 3) * 4:
+        raise ValueError(f"{name} exceeds the permitted encoded size.")
+    try:
+        encoded = value.encode("ascii")
+        data = base64.b64decode(encoded, validate=True)
+    except (UnicodeEncodeError, binascii.Error, ValueError) as exc:
+        raise ValueError(f"{name} must contain valid base64 data.") from exc
+    if not data or len(data) > max_bytes:
+        raise ValueError(f"{name} must decode to between 1 byte and {max_bytes} bytes.")
+    return data
+
+
+def _parse_job_request(
+    payload: dict[str, object],
+) -> tuple[bytes, bytes, DockingSettings]:
+    required_top = {"receptor_base64", "ligand_base64", "settings"}
+    if set(payload) != required_top:
+        raise ValueError("Request must contain only receptor_base64, ligand_base64, and settings.")
+
+    receptor_bytes = _decode_file_field(
+        payload["receptor_base64"], "receptor_base64", 8 * 1024 * 1024
+    )
+    ligand_bytes = _decode_file_field(
+        payload["ligand_base64"], "ligand_base64", 8 * 1024 * 1024
+    )
+    if len(receptor_bytes) + len(ligand_bytes) > 12 * 1024 * 1024:
+        raise ValueError("Combined receptor and ligand files exceed the 12 MiB total limit.")
+
+    raw = payload["settings"]
+    if not isinstance(raw, dict):
+        raise ValueError("settings must be a JSON object.")
+    required = {"center_x", "center_y", "center_z", "size_x", "size_y", "size_z"}
+    optional = {"cpu", "exhaustiveness", "num_modes", "energy_range", "min_rmsd", "seed"}
+    if not required.issubset(raw) or not set(raw).issubset(required | optional):
+        raise ValueError(
+            "settings must include center_x/y/z and size_x/y/z; optional values are cpu, "
+            "exhaustiveness, num_modes, energy_range, min_rmsd, and seed."
+        )
+
+    center = [_number(raw[f"center_{axis}"], f"center_{axis}") for axis in "xyz"]
+    if any(abs(value) > 1000 for value in center):
+        raise ValueError("Docking box center coordinates must be between -1000 and 1000 Å.")
+    sizes = [_number(raw[f"size_{axis}"], f"size_{axis}") for axis in "xyz"]
+    if any(value < 1 or value > 50 for value in sizes):
+        raise ValueError("Each docking box dimension must be between 1 and 50 Å.")
+
+    cpu_limit = max(1, min(8, os.cpu_count() or 1))
+    cpu = _integer(raw.get("cpu", min(4, cpu_limit)), "cpu", 1, cpu_limit)
+    exhaustiveness = _integer(raw.get("exhaustiveness", 8), "exhaustiveness", 1, 32)
+    num_modes = _integer(raw.get("num_modes", 9), "num_modes", 1, 20)
+    energy_range = _number(raw.get("energy_range", 3.0), "energy_range")
+    min_rmsd = _number(raw.get("min_rmsd", 1.0), "min_rmsd")
+    if not 0 <= energy_range <= 10:
+        raise ValueError("energy_range must be between 0 and 10.")
+    if not 0 <= min_rmsd <= 5:
+        raise ValueError("min_rmsd must be between 0 and 5.")
+    seed_value = raw.get("seed")
+    seed = None if seed_value is None else _integer(
+        seed_value, "seed", 1, 2_147_483_647
+    )
+
+    settings = DockingSettings(
+        center_x=center[0], center_y=center[1], center_z=center[2],
+        size_x=sizes[0], size_y=sizes[1], size_z=sizes[2],
+        cpu=cpu, exhaustiveness=exhaustiveness, num_modes=num_modes,
+        energy_range=energy_range, min_rmsd=min_rmsd, seed=seed,
+    )
+    _validate_settings(settings)
+    return receptor_bytes, ligand_bytes, settings
+
+
 class LocalRunnerHTTPServer(ThreadingHTTPServer):
     """Threaded HTTP server bound exclusively to IPv4 loopback."""
 
