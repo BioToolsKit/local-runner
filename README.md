@@ -204,6 +204,31 @@ biotoolskit-dock check --chemistry
 The check confirms that Vina, RDKit and the Meeko receptor/ligand preparation
 commands can be found.
 
+
+## Local structure-preparation API (0.4.4)
+
+BioToolsKit Dock 0.4.4 exposes local asynchronous preparation operations through
+the same paired loopback API used by docking:
+
+- `POST /v1/preparations` accepts a receptor PDB, a single-molecule SDF, or a
+  SMILES string. File uploads are limited to 8 MiB and all requests require the
+  paired browser bearer token and the exact allowed website origin.
+- `GET /v1/preparations/{preparation_id}` reports queued, running, completed
+  or failed state.
+- `GET /v1/preparations/{preparation_id}/files/{filename}` downloads only
+  files generated for that preparation task.
+- `POST /v1/preparations/{preparation_id}/cleanup` removes the task directory
+  after it has reached a terminal state.
+
+One preparation or docking task may run at a time. Receptor preparation in
+this release accepts PDB only and uses the existing Meeko parser path; ligand
+preparation accepts one SDF molecule or SMILES and generates 3D coordinates,
+adds explicit hydrogens, optionally optimizes with MMFF94s/UFF, then calls
+Meeko for PDBQT parameterization. The API does not yet perform pH-based
+protonation/tautomer enumeration, PDB/mmCIF repair, water/cofactor selection,
+P2Rank pocket prediction or blind docking. Those remain separate milestones.
+Preparation files are stored locally under the BioToolsKit jobs directory.
+
 ## Prepare a receptor
 
 Input: a receptor PDB file.
