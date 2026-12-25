@@ -12,6 +12,7 @@ import math
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any
 from .errors import (
     ConfigurationError,
     PreparationExecutionError,
+    PreparationTimeoutError,
     InputValidationError,
 )
 
@@ -35,6 +37,7 @@ class PreparationResult:
     report_file: str
     metadata_file: str | None
     meeko_version: str
+    preparation_mode: str | None = None
 
 
 def _import_rdkit() -> tuple[Any, Any]:
@@ -181,7 +184,7 @@ def _run_meeko(
             f"STDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
             encoding="utf-8",
         )
-        raise PreparationExecutionError(
+        raise PreparationTimeoutError(
             f"{operation} exceeded the {timeout_seconds}-second time limit. See {log_file}."
         ) from exc
     except OSError as exc:
@@ -248,8 +251,17 @@ def prepare_receptor(
     *,
     meeko_binary: str | Path | None = None,
     timeout_seconds: int = 900,
+    parser: str = "auto",
 ) -> PreparationResult:
-    """Prepare a PDB receptor into a rigid PDBQT file with Meeko."""
+    """Prepare a rigid PDB receptor with Meeko.
+
+    Auto mode first uses Meeko's RDKit PDB parser and retries with Meeko's
+    bundled ProDy parser if RDKit-based parsing fails. A separate ProDy
+    installation is not required.
+    """
+    if parser not in {"auto", "rdkit", "prody"}:
+        raise InputValidationError("Receptor parser must be one of: auto, rdkit, prody.")
+
     source = _validate_input_file(input_file, "Receptor", {".pdb"})
     with source.open("r", encoding="utf-8", errors="replace") as handle:
         if not any(line.startswith(("ATOM  ", "HETATM")) for line in handle):
@@ -260,37 +272,125 @@ def prepare_receptor(
     report_file = output.with_suffix(".prepare.json")
     metadata_file = output.with_name(output.stem + ".meeko.json")
     _ensure_auxiliary_paths_available([log_file, report_file, metadata_file])
+
     binary = resolve_meeko_binary("receptor", meeko_binary)
     meeko_version = _get_meeko_version()
-    command = [
-        binary,
-        "--read_pdb", str(source),
-        "--write_pdbqt", str(output),
-        "--write_json", str(metadata_file),
-    ]
-    _run_meeko(command, log_file, timeout_seconds, "Meeko receptor preparation")
-    _validate_created_pdbqt(output, "receptor")
-    if not metadata_file.exists() or metadata_file.stat().st_size == 0:
+    parser_plan = ["rdkit", "prody"] if parser == "auto" else [parser]
+    attempt_records: list[dict[str, str]] = []
+    selected_parser: str | None = None
+    last_error: PreparationExecutionError | None = None
+    timeout_error: PreparationTimeoutError | None = None
+
+    for parser_name in parser_plan:
+        with tempfile.TemporaryDirectory(
+            prefix=f".{output.stem}.{parser_name}.",
+            dir=str(output.parent),
+        ) as temporary_directory:
+            temporary_dir = Path(temporary_directory)
+            temporary_output = temporary_dir / "prepared_receptor.pdbqt"
+            temporary_metadata = temporary_dir / "prepared_receptor.json"
+            temporary_log = temporary_dir / "attempt.log"
+            parser_option = "--read_pdb" if parser_name == "rdkit" else "--read_with_prody"
+            command = [
+                binary,
+                parser_option, str(source),
+                "--write_pdbqt", str(temporary_output),
+                "--write_json", str(temporary_metadata),
+            ]
+            try:
+                _run_meeko(
+                    command,
+                    temporary_log,
+                    timeout_seconds,
+                    f"Meeko receptor preparation ({parser_name} parser)",
+                )
+                _validate_created_pdbqt(temporary_output, "receptor")
+                if not temporary_metadata.exists() or temporary_metadata.stat().st_size == 0:
+                    raise PreparationExecutionError(
+                        "Meeko produced receptor PDBQT but its parameterization JSON is missing."
+                    )
+
+                temporary_output.replace(output)
+                temporary_metadata.replace(metadata_file)
+                selected_parser = parser_name
+                attempt_status = "SUCCESS"
+                attempt_error = ""
+            except PreparationTimeoutError as exc:
+                timeout_error = exc
+                attempt_status = "TIMED OUT"
+                attempt_error = str(exc)
+            except PreparationExecutionError as exc:
+                last_error = exc
+                attempt_status = "FAILED"
+                attempt_error = str(exc)
+
+            log_contents = (
+                temporary_log.read_text(encoding="utf-8", errors="replace")
+                if temporary_log.exists()
+                else attempt_error
+            )
+            attempt_records.append({
+                "parser": parser_name,
+                "status": attempt_status,
+                "diagnostics": log_contents,
+            })
+
+        # A timeout is not a parser compatibility failure; do not start a
+        # second long-running preparation attempt.
+        if timeout_error is not None or selected_parser is not None:
+            break
+
+    with log_file.open("w", encoding="utf-8") as handle:
+        handle.write(f"Input receptor: {source}\n")
+        handle.write(f"Requested parser: {parser}\n")
+        for attempt in attempt_records:
+            handle.write(
+                f"\n===== {attempt['parser'].upper()} PARSER: {attempt['status']} =====\n"
+            )
+            handle.write(attempt["diagnostics"])
+            if not attempt["diagnostics"].endswith("\n"):
+                handle.write("\n")
+
+    if timeout_error is not None:
+        raise PreparationTimeoutError(
+            f"Meeko receptor preparation timed out. Review {log_file}."
+        ) from timeout_error
+    if selected_parser is None:
+        attempted = ", ".join(record["parser"] for record in attempt_records)
+        details = str(last_error) if last_error else "No parser attempt completed."
         raise PreparationExecutionError(
-            "Meeko produced receptor PDBQT but its parameterization JSON is missing. "
-            f"Review {log_file}."
-        )
+            f"Meeko receptor preparation failed using parser(s): {attempted}. "
+            f"{details} Review {log_file}."
+        ) from last_error
+
+    preparation_mode = (
+        "Meeko --read_pdb (RDKit PDB parser)"
+        if selected_parser == "rdkit"
+        else "Meeko --read_with_prody (bundled ProDy PDB parser)"
+    )
     _write_report(
         report_file, "receptor", source, output, log_file, metadata_file,
         meeko_version,
         {
             "input_format": "PDB",
-            "preparation_mode": "Meeko --read_pdb (RDKit PDB parser)",
+            "requested_parser": parser,
+            "selected_parser": selected_parser,
+            "parser_attempts": [
+                {"parser": item["parser"], "status": item["status"]}
+                for item in attempt_records
+            ],
+            "preparation_mode": preparation_mode,
             "notes": [
                 "No automatic binding-site prediction was performed.",
                 "Review waters, ions, cofactors, missing residues and alternate locations before docking.",
                 "Review Meeko's receptor JSON and preparation log for structural warnings.",
+                "The ProDy parser is bundled with Meeko; no separate ProDy installation is required.",
             ],
         },
     )
     return PreparationResult(
         "receptor", str(source), str(output), str(log_file),
-        str(report_file), str(metadata_file), meeko_version,
+        str(report_file), str(metadata_file), meeko_version, preparation_mode,
     )
 
 
