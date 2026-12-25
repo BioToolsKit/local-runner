@@ -142,6 +142,58 @@ $env:BIOTOOLSKIT_VINA_BIN = "$env:USERPROFILE\Tools\AutoDock-Vina\vina.exe"
 export BIOTOOLSKIT_VINA_BIN="/usr/local/bin/vina"
 ```
 
+### Linux and macOS
+
+For Linux and macOS, use Conda or Miniforge. The checked-in `environment.yml`
+creates the Python 3.11 chemistry environment; install the Vina 1.2.7 command
+from conda-forge into that same environment.
+
+Requires Git and Conda/Miniforge with shell activation configured:
+
+```bash
+git clone https://github.com/BioToolsKit/local-runner.git biotoolskit-dock
+cd "$HOME/biotoolskit-dock"
+conda env create -f environment.yml
+conda activate biotoolskit-dock
+conda install -c conda-forge "vina=1.2.7"
+python -m pip install -e .
+biotoolskit-dock --version
+biotoolskit-dock check --chemistry
+```
+
+The conda-forge Vina package provides the command-line executable for Linux
+and macOS (Intel and Apple silicon): [Vina on conda-forge](https://anaconda.org/conda-forge/vina).
+The Windows setup script is separate because it installs and validates the
+pinned Windows executable in BioToolsKit's per-user tools directory.
+
+## Start the local Dock service
+
+Installation is a one-time step. Start the service whenever you want to use
+the website. Keep the terminal window open while docking or while the browser
+is connected.
+
+**Windows Command Prompt (CMD)**
+
+```bat
+cd /d %USERPROFILE%\\biotoolskit-dock
+call .venv\\Scripts\\activate.bat
+biotoolskit-dock serve
+```
+
+**Linux and macOS terminal**
+
+```bash
+cd "$HOME/biotoolskit-dock"
+conda activate biotoolskit-dock
+biotoolskit-dock serve
+```
+
+Each time the Dock process starts, the terminal prints its local URL and a
+new one-time pairing code. Use those details for a new pairing after a Dock
+restart. If the same Dock process is still running and this browser tab still
+has its saved token, use **Connect / Verify runner** to check the saved
+connection; no reinstall or new pairing code is needed.
+
 ## Check the installation
 
 ```bash
