@@ -1,11 +1,12 @@
 # BioToolsKit Local Runner
 
-A local execution engine for BioToolsKit scientific tools. The current release
-prepares molecular docking inputs with **Meeko + RDKit** and executes
-**AutoDock Vina** on the visitor's computer.
+A local execution engine for BioToolsKit scientific tools. It prepares
+molecular docking inputs with **Meeko + RDKit** and executes **AutoDock Vina**
+on the visitor's computer. It also includes an opt-in, connectivity-only
+localhost API.
 
-This is a local CLI prototype. It does not yet run a web API, connect to the
-BioToolsKit website, or include a desktop installer.
+The API does not yet accept scientific jobs or connect to the website UI.
+A desktop installer is not included.
 
 ## Current capabilities
 
@@ -302,11 +303,14 @@ or docking sites.
 
 ## Security boundary
 
-This release is a CLI only. It does not start a network service, accept web
-requests, or execute commands received from a website. A local API will be
-added only after origin checks, browser local-network permission handling,
-pairing, job isolation, file restrictions and resource limits are implemented
-and tested.
+The opt-in Local API binds only to 127.0.0.1 and currently exposes health,
+pairing and capability discovery. Exact Origin and Host checks, one-time
+pairing, a process-scoped bearer token, request-size limits and pairing
+rate-limits are implemented. It does not accept scientific jobs, arbitrary
+commands, executable paths, or arbitrary filesystem paths.
+
+Job submission will remain disabled until file validation, per-job isolation,
+resource limits, cancellation and cleanup are implemented and tested.
 
 ## Development status
 
@@ -318,7 +322,8 @@ and tested.
 - [x] Core and chemistry CI tests
 - [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
 - [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
-- [ ] Local job API
+- [x] Local API connection and pairing bootstrap (connectivity only)
+- [ ] Local job API and isolated job lifecycle
 - [ ] Website pairing and connection UI
 - [x] Windows setup script (CLI bootstrap; not a packaged desktop installer)
 - [ ] Windows desktop installer
@@ -337,3 +342,51 @@ results from this workflow.
 A project license has not yet been selected. Do not redistribute this project
 as an open-source release until the BioToolsKit maintainers choose and add a
 license. Meeko, RDKit and AutoDock Vina retain their respective licenses.
+
+## Local API (connectivity milestone)
+
+The Local API is an opt-in local service. It binds only to IPv4 loopback
+(\`127.0.0.1\)) and selects an available port by default. It does not listen on
+the LAN or the public internet.
+
+Start it from the activated runner environment:
+
+**Windows Command Prompt**
+\`\`\`bat
+biotoolskit-runner serve
+\`\`\`
+
+The terminal prints the chosen localhost URL and a one-time pairing code. The
+code expires after five minutes, is accepted once, and is never placed in a URL
+or written to request logs. The browser client must send the exact configured
+website \`Origin\`. The default is \`https://biotoolskit.github.io\`.
+
+For local website development, explicitly set the development origin:
+
+\`\`\`bat
+biotoolskit-runner serve --origin http://localhost:5173
+\`\`\`
+
+The server rejects other origins and Host values, restricts CORS methods and
+headers, limits pairing request bodies, rate-limits pairing attempts, and
+issues a random in-memory bearer token after successful pairing. The token is
+valid only while that runner process is alive. Restarting the runner requires
+pairing again. Use the website's explicit **Connect local runner** action to
+initiate the browser connection; do not probe localhost automatically when a
+page loads.
+
+Current endpoints:
+- \`GET /v1/health\` — basic service readiness and pairing state.
+- \`POST /v1/pair\` — exchange the terminal pairing code for a session token.
+- \`GET /v1/capabilities\` — authenticated API stage and enabled operations.
+
+**Important:** this milestone is connectivity-only. It does not accept files,
+prepare molecules, submit docking jobs, run shell commands, or expose arbitrary
+filesystem paths. Scientific job submission remains disabled until upload
+validation, per-job directories, resource quotas, cancellation, and cleanup are
+implemented and tested.
+
+Modern Chrome may prompt for Loopback Network Access when an HTTPS website
+connects to \`127.0.0.1\`. That browser permission is separate from BioToolsKit
+pairing. The website must initiate the connection from a user gesture and
+handle permission denial or unsupported browser APIs gracefully.

@@ -1,8 +1,8 @@
 # Local Runner architecture
 
-## Current milestone (v0.2.0)
+## Current milestone (v0.3.0)
 
-The local CLI now contains three scientific stages:
+The local CLI contains three scientific stages:
 
 1. **Receptor preparation:** Meeko reads a PDB receptor using its RDKit parser
    and writes a rigid receptor PDBQT plus Meeko's receptor JSON.
@@ -12,9 +12,56 @@ The local CLI now contains three scientific stages:
 3. **Docking:** AutoDock Vina runs against the prepared PDBQT files and a
    user-defined binding box.
 
-External tools are called with argument arrays and `shell=False`. Every
+External tools are called with argument arrays and \`shell=False\`. Every
 preparation step writes a log and JSON report. Existing output files are not
 overwritten.
+
+The first local HTTP API milestone adds a connectivity and pairing layer but
+does not yet submit scientific jobs.
+
+## Local API security boundary
+
+- The service binds only to \`127.0.0.1\`; the port is selected by the OS by
+  default. It does not bind to \`0.0.0.0\`, a LAN address, or IPv6 wildcard.
+- One exact website origin is allowed. The default is
+  \`https://biotoolskit.github.io\`; HTTP is accepted only for explicit
+  localhost development origins.
+- Requests must include that exact \`Origin\` and the exact loopback \`Host\`
+  header. This also reduces DNS-rebinding exposure.
+- CORS permits only GET, POST and the Authorization/Content-Type headers.
+- Pairing uses a short-lived, single-use random code displayed in the terminal.
+  There are at most five attempts. Pairing returns a high-entropy bearer token
+  held only in memory; it is never stored in a URL or server log.
+- JSON request bodies are size-limited. No arbitrary command, executable path,
+  or local filesystem path is accepted.
+- The current API exposes health, pairing and capability discovery only.
+  Job submission is explicitly disabled.
+- Browser Local Network Access permission is a separate browser-enforced gate.
+  The website must initiate the first loopback request from an explicit user
+  action and handle permission denial.
+
+### Connectivity endpoints
+
+- \`GET /v1/health\`: unauthenticated readiness and pairing state.
+- \`POST /v1/pair\`: exchange a one-time terminal code for a process-scoped
+  bearer token.
+- \`GET /v1/capabilities\`: authenticated stage and enabled-operation metadata.
+
+## Next API milestone: isolated job lifecycle
+
+Before enabling scientific operations, implement and test:
+
+1. A job manager with a strict state machine and a bounded worker queue.
+2. Browser file uploads into server-generated per-job directories; never accept
+   arbitrary paths from the website.
+3. Allow-listed receptor preparation, ligand preparation and docking actions
+   with typed JSON schemas.
+4. File-size and format validation, CPU and memory-aware quotas, concurrency
+   limits and wall-clock timeouts.
+5. Cancellation that terminates the actual child process, not just its future.
+6. Job status/result endpoints, safe artifact downloads and automatic cleanup.
+7. Tests for cross-job isolation, path traversal, malformed uploads, quota
+   enforcement, cancellation and unauthorized requests.
 
 ## Scientific assumptions that remain explicit
 
@@ -32,22 +79,6 @@ overwritten.
 - The current receptor command emits a rigid receptor. Flexible side-chain
   selection and specialized metal/cofactor treatment are future work.
 
-## Local API milestone (planned)
-
-Add a local HTTP API and job manager only after a security review. Requirements:
-
-- bind only to `127.0.0.1`;
-- choose an available random port and create a short-lived pairing secret;
-- require explicit user pairing initiated by the website;
-- validate the exact allowed website origin and handle browser Local Network
-  Access permission where supported;
-- reject arbitrary command execution and arbitrary filesystem paths;
-- expose only allow-listed preparation and docking operations;
-- limit upload sizes, job concurrency, CPU allocation and runtime;
-- use job-scoped working directories and safe generated filenames;
-- provide cancellation and cleanup;
-- never expose pairing credentials in page markup, URL query strings or logs.
-
 ## Desktop packaging milestone (planned)
 
 Package reproducible Windows, Linux and macOS builds. Install or locate Vina
@@ -55,10 +86,10 @@ separately, verify its version and architecture, and present clear dependency
 diagnostics. Add signing/update mechanisms only when the distribution process
 is ready.
 
-## Scientific validation milestone (planned)
+## Scientific validation milestone
 
-Before calling this production-ready, validate a complete PDB + SDF/SMILES →
-PDBQT → Vina workflow with a curated receptor/co-crystallized ligand example.
-Compare preparation and docking output against the corresponding official
-Meeko/Vina tutorial. Document expected atom handling, box coordinates, scoring
-and limitations.
+The opt-in 1IEP c-Abl–imatinib redocking test runs receptor preparation
+(including RDKit-to-ProDy fallback), ligand preparation, real Vina docking and
+symmetry-corrected heavy-atom RMSD against the crystallographic ligand. It
+validates that reference case only; it does not establish accuracy for
+arbitrary proteins, ligands, protonation states, or docking sites.
