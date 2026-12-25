@@ -366,18 +366,22 @@ def inspect_ligand_structure(
 
     if normalized_format == "sdf":
         text = _decode_structure_text(data or b"", "Ligand SDF")
-        with tempfile.TemporaryDirectory(prefix="biotoolskit-ligand-inspect-") as temp_dir:
-            source = Path(temp_dir) / "input.sdf"
-            source.write_text(text, encoding="utf-8")
-            supplier = Chem.SDMolSupplier(str(source), removeHs=False, sanitize=True)
-            parsed_records = list(supplier)
-        if len(parsed_records) != 1 or parsed_records[0] is None:
+        records = [record.strip() for record in text.split("$$") if record.strip()]
+        if len(records) != 1:
             raise ValueError(
                 "SDF inspection requires exactly one valid molecule; "
-                f"found {len(parsed_records)} record(s), with "
-                f"{sum(molecule is not None for molecule in parsed_records)} valid."
+                f"found {len(records)} record(s)."
             )
-        molecule = parsed_records[0]
+        # Parse the Mol block directly from memory. SDMolSupplier keeps a
+        # file handle alive on some Windows/Python combinations, preventing
+        # TemporaryDirectory cleanup immediately after the inspection.
+        molecule = Chem.MolFromMolBlock(
+            records[0], removeHs=False, sanitize=True
+        )
+        if molecule is None:
+            raise ValueError(
+                "SDF inspection contains one record, but RDKit could not parse or sanitize the molecule."
+            )
     else:
         if not isinstance(smiles, str) or not smiles.strip() or len(smiles) > 8192:
             raise ValueError("SMILES must be a non-empty string of at most 8192 characters.")
