@@ -265,13 +265,13 @@ def _run_cancellable_vina(
         if cancel_event.is_set() and process.poll() is None:
             stdout, stderr = _stop_process(process)
             vina_log.write_text(
-                "AutoDock Vina output (cancelled by BioToolsKit)\\n"
-                f"\\nSTDOUT:\\n{stdout}\\n\\nSTDERR:\\n{stderr}\\n",
+                "AutoDock Vina output (cancelled by BioToolsKit)\n"
+                f"\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
                 encoding="utf-8",
             )
             runner_log.write_text(
-                f"Docking cancelled by user after {time.monotonic() - started:.2f} seconds.\\n"
-                f"COMMAND: {command!r}\\n\\nSTDOUT:\\n{stdout}\\n\\nSTDERR:\\n{stderr}\\n",
+                f"Docking cancelled by user after {time.monotonic() - started:.2f} seconds.\n"
+                f"COMMAND: {command!r}\n\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
                 encoding="utf-8",
             )
             raise DockingCancelledError(
@@ -282,13 +282,13 @@ def _run_cancellable_vina(
         if remaining <= 0 and process.poll() is None:
             stdout, stderr = _stop_process(process)
             vina_log.write_text(
-                "AutoDock Vina output (timed out by BioToolsKit)\\n"
-                f"\\nSTDOUT:\\n{stdout}\\n\\nSTDERR:\\n{stderr}\\n",
+                "AutoDock Vina output (timed out by BioToolsKit)\n"
+                f"\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
                 encoding="utf-8",
             )
             runner_log.write_text(
-                f"Vina timed out after {timeout_seconds} seconds.\\n"
-                f"COMMAND: {command!r}\\n\\nSTDOUT:\\n{stdout}\\n\\nSTDERR:\\n{stderr}\\n",
+                f"Vina timed out after {timeout_seconds} seconds.\n"
+                f"COMMAND: {command!r}\n\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
                 encoding="utf-8",
             )
             raise DockingTimeoutError(
@@ -313,6 +313,7 @@ def run_vina(
     workdir: str | Path | None = None,
     timeout_seconds: int = 86_400,
     cancel_event: Event | None = None,
+    job_id: str | None = None,
 ) -> DockingResult:
     """Execute one Vina docking job and save logs plus a JSON report."""
     if timeout_seconds < 1:
@@ -329,7 +330,7 @@ def run_vina(
     vina_log = work / "vina.log"
     runner_log = work / "runner.log"
     report_file = work / "run.json"
-    job_id = uuid.uuid4().hex
+    job_id = job_id or uuid.uuid4().hex
     command = [
         binary,
         "--receptor", str(receptor), "--ligand", str(ligand),
