@@ -1,73 +1,160 @@
 # BioToolsKit Local Runner
 
-A local execution engine for BioToolsKit scientific applications. The first
-milestone wraps the **AutoDock Vina command-line executable** so docking runs
-on the visitor's own computer instead of a BioToolsKit compute server.
+A local execution engine for BioToolsKit scientific tools. The current release
+prepares molecular docking inputs with **Meeko + RDKit** and executes
+**AutoDock Vina** on the visitor's computer.
 
-> **Current scope (v0.1.0):** runs Vina with receptor and ligand files that are
-> already prepared in PDBQT format. It does not yet prepare PDB/SDF/MOL2/SMILES
-> inputs, provide a browser API, or include a desktop installer.
+This is a local CLI prototype. It does not yet run a web API, connect to the
+BioToolsKit website, or include a desktop installer.
 
-## Why a local runner?
+## Current capabilities
 
-- BioToolsKit does not pay for visitors' compute time.
-- Molecular structures can remain on the visitor's computer.
-- The runner can later expose a carefully restricted local API to the website.
-- The same execution foundation can support other local bioinformatics tools.
+| Input | Preparation | Output |
+|---|---|---|
+| Receptor PDB | Meeko receptor preparation | Receptor PDBQT + Meeko JSON |
+| Ligand SDF (one molecule) | RDKit adds missing hydrogens, creates 3D coordinates if needed, optionally minimizes; Meeko parameterizes | Ligand PDBQT |
+| Ligand SMILES | RDKit creates a molecule, adds hydrogens, generates a 3D conformer and optionally minimizes; Meeko parameterizes | Ligand PDBQT |
+| Receptor + ligand PDBQT | AutoDock Vina | Docked poses, logs, affinity table and JSON report |
+
+## Important scientific limitations
+
+- **No automatic pH-based protonation or tautomer enumeration.** The supplied
+  SMILES/SDF formal charge and stereochemistry are retained. Choose the intended
+  protonation and tautomer state before preparation.
+- Receptor preparation does not automatically decide whether waters, ions,
+  cofactors, alternate conformations or missing residues should be retained.
+  Review the input and Meeko warnings before docking.
+- The receptor preparation command creates a rigid receptor PDBQT. Flexible
+  side-chain selection is not exposed in this initial CLI.
+- SDF input must contain exactly one molecule. Multi-molecule SDFs are rejected
+  to avoid silently docking an unintended record.
+- A binding site must be defined by the user. BioToolsKit does not yet infer a
+  binding pocket. Use co-crystallized ligand coordinates or a validated pocket
+  definition to set the Vina box.
+- The default MMFF94s/UFF geometry minimization is not a pH or force-field
+  parametrization of the receptor. It only minimizes the RDKit ligand conformer.
+- Docking scores are model outputs, not experimental binding affinities.
 
 ## Requirements
 
 - Python 3.10 or newer.
-- AutoDock Vina command-line executable installed separately.
-- Prepared receptor and ligand PDBQT files.
+- Meeko 0.9.0 and RDKit for structure preparation.
+- AutoDock Vina command-line executable for docking.
+- Windows, Linux or macOS.
 
-Download Vina from the [official AutoDock Vina releases](https://github.com/ccsb-scripps/AutoDock-Vina/releases).
-See the [official Vina manual](https://vina.scripps.edu/manual/) for installation and command-line options. The Vina executable and its optional Python bindings are separate installations; installing Python bindings alone does not provide the command-line executable.
+Meeko's documentation recommends conda-forge/micromamba for a coordinated
+scientific Python environment. Its PyPI installation requires dependencies
+including SciPy, RDKit, Gemmi and tqdm.
 
-## Install the runner
+## Install
 
-### Windows PowerShell
+### Recommended: micromamba / conda-forge
 
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -e ".[test]"
-
-# Change this to the location where vina.exe is installed.
-$env:BIOTOOLSKIT_VINA_BIN = "C:\Tools\AutoDock-Vina\vina.exe"
-
-biotoolskit-runner check
-```
-
-If PowerShell blocks virtual-environment activation, use the Python executable
-inside `.venv` directly:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[test]"
-.\.venv\Scripts\biotoolskit-runner.exe check
-```
-
-### Linux / macOS
+From the repository root:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
+micromamba env create -f environment.yml
+micromamba activate biotoolskit-runner
 python -m pip install -e ".[test]"
-
-# Set this if the Vina executable is not already on PATH.
-export BIOTOOLSKIT_VINA_BIN="/usr/local/bin/vina"
-
-biotoolskit-runner check
 ```
 
-## Run a docking job
+### Alternative: pip
 
-The files passed to this command must be **prepared PDBQT files**. The binding
-box coordinates and dimensions must be selected for the target binding site;
-the example values below are placeholders, not scientifically validated
-settings.
+```bash
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# Linux/macOS:
+# source .venv/bin/activate
+
+python -m pip install --upgrade pip
+python -m pip install -e ".[chemistry,test]"
+```
+
+Install AutoDock Vina separately from the
+[official releases](https://github.com/ccsb-scripps/AutoDock-Vina/releases).
+Set its path when it is not on PATH:
+
+**Windows PowerShell**
+```powershell
+$env:BIOTOOLSKIT_VINA_BIN = "C:\Tools\AutoDock-Vina\vina.exe"
+```
+
+**Linux/macOS**
+```bash
+export BIOTOOLSKIT_VINA_BIN="/usr/local/bin/vina"
+```
+
+## Check the installation
+
+```bash
+biotoolskit-runner --version
+biotoolskit-runner check --chemistry
+```
+
+The check confirms that Vina, RDKit and the Meeko receptor/ligand preparation
+commands can be found.
+
+## Prepare a receptor
+
+Input: a receptor PDB file.
+
+```bash
+biotoolskit-runner prepare-receptor \
+  --input receptor.pdb \
+  --output prepared_receptor.pdbqt
+```
+
+Meeko writes:
+- `prepared_receptor.pdbqt` – rigid receptor for Vina.
+- `prepared_receptor.meeko.json` – parameterized receptor metadata.
+- `prepared_receptor.prepare.json` – BioToolsKit preparation report.
+- `prepared_receptor.prepare.log` – original command and diagnostics.
+
+Meeko uses its RDKit PDB parser through `--read_pdb`. This first version
+accepts PDB input; mmCIF and specialized receptor handling will be added later.
+
+## Prepare a ligand from SDF
+
+SDF files must contain exactly one molecule. If the file has 2D/no coordinates,
+RDKit generates a deterministic 3D conformer. Explicit hydrogens are added
+before Meeko parameterization.
+
+```bash
+biotoolskit-runner prepare-ligand \
+  --input ligand.sdf \
+  --output prepared_ligand.pdbqt
+```
+
+By default RDKit attempts MMFF94s minimization and falls back to UFF when
+MMFF94s parameters are unavailable. To skip minimization:
+
+```bash
+biotoolskit-runner prepare-ligand \
+  --input ligand.sdf \
+  --output prepared_ligand.pdbqt \
+  --no-optimize
+```
+
+## Generate a ligand from SMILES
+
+```bash
+biotoolskit-runner prepare-ligand \
+  --smiles "CCO" \
+  --name ethanol \
+  --output ethanol.pdbqt \
+  --seed 2026
+```
+
+The SMILES must encode the intended stereochemistry and formal charge. RDKit
+does not infer a target pH or automatically enumerate protonation/tautomer
+states in this release.
+
+## Run docking
+
+Use the prepared PDBQT files and provide a validated binding box. The
+coordinates and dimensions below are placeholders; they are not recommended
+settings for an arbitrary protein.
 
 ```bash
 biotoolskit-runner dock \
@@ -80,73 +167,61 @@ biotoolskit-runner dock \
   --num-modes 9
 ```
 
-PowerShell users can run the equivalent command on one line or use the example
-at [`examples/windows-run.ps1`](examples/windows-run.ps1).
+Each job uses a new directory under `biotoolskit_runs/` by default. It contains
+the docked PDBQT poses, Vina log, runner log and `run.json` report.
 
-The runner creates a new directory under `biotoolskit_runs/` unless `--workdir`
-is supplied. Existing output directories are never overwritten.
+## Output and diagnostics
 
-Each job directory contains:
+Preparation writes a `.prepare.log` and a `.prepare.json` report. Docking
+writes `runner.log`, `vina.log` and `run.json`. Non-zero process exit codes,
+missing outputs and timeouts are reported as errors. Existing output files are
+not overwritten.
 
-| File | Contents |
-|---|---|
-| `docked_poses.pdbqt` | Vina docked poses |
-| `vina.log` | Vina's own log, when created |
-| `runner.log` | Exact command, stdout and stderr |
-| `run.json` | Settings, input hashes, software version, exit code and parsed scores |
-
-## Useful commands
+## Development and tests
 
 ```bash
-biotoolskit-runner --version
-biotoolskit-runner check
-biotoolskit-runner dock --help
+python -m pip install -e ".[chemistry,test]"
 python -m pytest
 ```
 
-## Error handling
-
-The runner returns a non-zero exit code on invalid input, missing Vina,
-execution errors or timeouts. The user-facing error points to the job directory
-and its logs. A failed run also writes `run.json` when the inputs were valid
-and a job directory was created.
-
-## Scientific scope and limitations
-
-This version does not prepare receptor or ligand structures. Meeko documents
-separate commands for preparing a receptor PDB/CIF to PDBQT and an SDF ligand
-to PDBQT:
-
-- [Meeko receptor preparation](https://meeko.readthedocs.io/en/develop/cli_rec_prep.html)
-- [Meeko ligand preparation](https://meeko.readthedocs.io/en/develop/lig_prep_basic.html)
-
-Those will be integrated in a later milestone with explicit controls for
-protonation, hydrogens, cofactors, metals, flexible residues and box setup.
-The runner does not infer binding sites or guarantee that docking inputs are
-scientifically appropriate. Users must review preparation and box settings.
+The GitHub Actions workflow runs core tests on Python 3.10–3.13 and an
+additional chemistry test job with RDKit and Meeko installed. Mocked Meeko
+process tests verify integration and file handling; they do not replace a
+real receptor/ligand preparation or docking validation with a scientifically
+curated structure pair.
 
 ## Security boundary
 
-The current release is a local CLI only. It does not start a server, accept
-network requests, or execute commands received from a website. A local API
-will be added only after origin checks, local-network browser permissions,
-pairing, filesystem isolation, resource limits and command allow-listing are
-implemented and tested.
+This release is a CLI only. It does not start a network service, accept web
+requests, or execute commands received from a website. A local API will be
+added only after origin checks, browser local-network permission handling,
+pairing, job isolation, file restrictions and resource limits are implemented
+and tested.
 
 ## Development status
 
-- [x] Standalone Vina command wrapper
-- [x] Basic PDBQT and parameter validation
-- [x] Per-job output directory and JSON report
-- [x] stdout/stderr logging and timeout handling
-- [x] Unit tests with a mocked Vina executable
-- [ ] Automated PDB/SDF preparation with Meeko and RDKit
+- [x] AutoDock Vina command wrapper
+- [x] Receptor PDB preparation with Meeko
+- [x] Ligand SDF preparation with RDKit + Meeko
+- [x] SMILES-to-3D ligand generation with RDKit + Meeko
+- [x] Reports and logs for preparation and docking
+- [x] Core and chemistry CI tests
+- [ ] Full end-to-end validation using a curated receptor/ligand example
 - [ ] Local job API
 - [ ] Website pairing and connection UI
 - [ ] Windows installer
 - [ ] Linux and macOS packages
 
+## Acknowledgements
+
+BioToolsKit uses [Meeko](https://github.com/forlilab/Meeko) for AutoDock
+parameterization, [RDKit](https://www.rdkit.org/) for cheminformatics and
+[AutoDock Vina](https://github.com/ccsb-scripps/AutoDock-Vina) for docking.
+Please cite the corresponding software publications when using scientific
+results from this workflow.
+
 ## License
 
-License has not yet been selected. Do not redistribute this project as an
-open-source release until the BioToolsKit maintainers choose and add a license.
+A project license has not yet been selected. Do not redistribute this project
+as an open-source release until the BioToolsKit maintainers choose and add a
+license. Meeko, RDKit and AutoDock Vina retain their respective licenses.
