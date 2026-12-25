@@ -1,4 +1,4 @@
-"""Command-line interface for BioToolsKit Local Runner."""
+"""Command-line interface for BioToolsKit Dock."""
 
 from __future__ import annotations
 
@@ -30,10 +30,10 @@ def _add_binary_option(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="biotoolskit-runner",
+        prog="biotoolskit-dock",
         description="Run supported BioToolsKit scientific jobs on this computer.",
     )
-    parser.add_argument("--version", action="version", version=f"BioToolsKit Local Runner {__version__}")
+    parser.add_argument("--version", action="version", version=f"BioToolsKit Dock {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     serve = subparsers.add_parser(
@@ -153,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "check":
             binary = resolve_vina_binary(args.vina_bin)
             version = get_vina_version(binary)
-            print("BioToolsKit Local Runner: ready")
+            print("BioToolsKit Dock: ready")
             print(f"Vina executable: {binary}")
             print(f"Vina version: {version}")
             if args.chemistry:
