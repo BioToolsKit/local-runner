@@ -14,6 +14,8 @@ from biotoolskit_runner.pocket_jobs import (
     PocketBusyError,
     PocketConflictError,
     PocketJobManager,
+    _filter_ranked_csv,
+    _parse_pockets,
 )
 
 
@@ -260,3 +262,81 @@ def test_p2rank_251_visualization_points_feed_existing_vina_box_calculation(tmp_
     assert pocket["box"]["size_x"] == 24.0
     assert pocket["box"]["size_y"] == 24.0
     assert pocket["box"]["size_z"] == 24.0
+
+
+PADDED_P2RANK_POCKETS = (
+    "name     ,  rank,   score, probability, sas_points, surf_atoms,   center_x,   center_y,   center_z, residue_ids, surf_atom_ids\n"
+    "pocket1  ,     1,    1.24,       0.012,         22,         15,    -7.6535,     0.7330,    -2.4700, A_28 A_32 A_35 A_36 A_46 A_49, 382 384 388 465 518 519 520 534 535 536 677 679 680 733 734\n"
+)
+
+REAL_P2RANK_POINTS = (
+    "x,y,z,score,pocket\n"
+    "-6.678,2.289,-3.797,0.0300,1\n"
+    "-6.815,3.004,-5.447,0.0040,1\n"
+    "-7.718,0.161,-4.621,0.0740,1\n"
+    "-7.455,2.314,-1.194,0.0830,1\n"
+    "-7.318,-0.441,-2.844,0.2060,1\n"
+    "-7.318,1.599,-2.844,0.1590,1\n"
+    "-6.298,3.249,-2.214,0.0610,1\n"
+    "-6.642,3.765,-2.263,0.0690,1\n"
+    "-7.505,4.796,-2.992,0.0350,1\n"
+    "-8.767,2.156,-0.652,0.0460,1\n"
+    "-8.052,3.806,-0.515,0.0150,1\n"
+    "-9.333,3.687,0.313,0.0010,1\n"
+    "-10.777,0.954,-0.396,0.0060,1\n"
+    "-10.084,2.554,-0.263,0.0180,1\n"
+    "-10.060,-1.766,-2.794,0.0200,1\n"
+    "-9.345,-0.116,-2.657,0.0560,1\n"
+    "-8.325,1.041,-1.722,0.1640,1\n"
+    "-9.975,0.904,-1.007,0.0250,1\n"
+    "-10.614,0.683,-0.922,0.0060,1\n"
+    "-9.679,-1.678,-3.969,0.0240,1\n"
+    "-8.285,-2.102,-5.593,0.0320,1\n"
+    "-8.285,-1.609,-3.858,0.1090,1\n"
+)
+
+
+def test_parses_actual_p2rank_251_csv_with_whitespace_padded_columns(tmp_path: Path):
+    predictions_file = tmp_path / "pockets.csv"
+    points_file = tmp_path / "points.csv"
+    predictions_file.write_text(PADDED_P2RANK_POCKETS, encoding="utf-8")
+    points_file.write_text(REAL_P2RANK_POINTS, encoding="utf-8")
+
+    pockets = _parse_pockets(
+        predictions_file,
+        points_file,
+        requested_margin=6.0,
+        ligand_dimension=None,
+    )
+
+    assert len(pockets) == 1
+    pocket = pockets[0]
+    assert pocket["rank"] == 1
+    assert pocket["name"] == "pocket1"
+    assert pocket["score"] == 1.24
+    assert pocket["probability"] == 0.012
+    assert pocket["sas_points"] == 22
+    assert pocket["surface_atoms"] == 15
+    assert pocket["residues"] == ["A_28", "A_32", "A_35", "A_36", "A_46", "A_49"]
+    assert pocket["centroid"] == {"x": -7.6535, "y": 0.733, "z": -2.47}
+    assert pocket["box"]["center_x"] == -8.537
+    assert pocket["box"]["center_y"] == 1.347
+    assert pocket["box"]["center_z"] == -2.64
+    assert pocket["box"]["size_x"] == 16.479
+    assert pocket["box"]["size_y"] == 18.898
+    assert pocket["box"]["size_z"] == 17.906
+    assert pocket["box"]["valid_for_vina"] is True
+
+    # The second processing stage must accept and normalize the same padded header.
+    _filter_ranked_csv(predictions_file, "rank", {1})
+    with predictions_file.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == [
+            "name", "rank", "score", "probability", "sas_points", "surf_atoms",
+            "center_x", "center_y", "center_z", "residue_ids", "surf_atom_ids",
+        ]
+        rows = list(reader)
+    assert len(rows) == 1
+    assert rows[0]["name"] == "pocket1"
+    assert rows[0]["rank"] == "1"
+    assert rows[0]["residue_ids"] == "A_28 A_32 A_35 A_36 A_46 A_49"
