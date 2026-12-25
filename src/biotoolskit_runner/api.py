@@ -293,6 +293,18 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return None
         return value
 
+    def _require_empty_body(self) -> bool:
+        raw_length = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_length)
+        except ValueError:
+            length = -1
+        if self.headers.get("Transfer-Encoding") or length != 0:
+            self.close_connection = True
+            self._send_json(400, {"error": "request_body_not_allowed"})
+            return False
+        return True
+
     def _authorized(self) -> bool:
         header = self.headers.get("Authorization", "")
         scheme, separator, supplied = header.partition(" ")
@@ -438,6 +450,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
         if path == "/v1/jobs":
             if not self._authorized():
+                self.close_connection = True
                 return
             payload = self._read_json(MAX_JOB_JSON_BYTES)
             if payload is None:
@@ -470,6 +483,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
         cleanup_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})/cleanup", path)
         if cleanup_match:
             if not self._authorized():
+                self.close_connection = True
+                return
+            if not self._require_empty_body():
                 return
             try:
                 self._send_json(
@@ -486,6 +502,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
         cancel_match = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})/cancel", path)
         if cancel_match:
             if not self._authorized():
+                self.close_connection = True
+                return
+            if not self._require_empty_body():
                 return
             try:
                 job = self.server.job_manager.cancel(cancel_match.group(1))
