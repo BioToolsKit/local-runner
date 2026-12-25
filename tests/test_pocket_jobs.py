@@ -145,7 +145,7 @@ def test_p2rank_marks_boxes_larger_than_vina_limit_as_unusable(tmp_path: Path):
         patch("biotoolskit_runner.pocket_jobs.check_p2rank", return_value={"installed": True}),
         patch("biotoolskit_runner.pocket_jobs.run_p2rank_prediction", side_effect=large_points),
     ):
-        submitted = manager.submit(PDB_TEXT.encode(), input_format="pdb", margin=6.0)
+        submitted = manager.submit(PDB_TEXT.encode(), input_format="pdb", margin=6.0, max_pockets=1)
         completed = wait_for(manager, submitted["pocket_prediction_id"])
 
     assert completed["status"] == "completed"
@@ -227,6 +227,10 @@ def test_p2rank_251_visualization_points_feed_existing_vina_box_calculation(tmp_
                 f"HETATM{2:5d} {'C':4s} {'SAS':3s} {'A'}{1:4d}    "
                 f"{16.0:8.3f}{26.0:8.3f}{36.0:8.3f}{1.0:6.2f}{0.72:6.2f}          C\n"
             )
+            handle.write(
+                f"HETATM{3:5d} {'C':4s} {'SAS':3s} {'A'}{2:4d}    "
+                f"{-9.0:8.3f}{-3.0:8.3f}{-1.0:8.3f}{1.0:6.2f}{0.81:6.2f}          C\n"
+            )
         points_csv = output / f"{Path(input_file).name}_points.csv"
         p2rank._convert_sas_points_pdb_gz(points_gz, points_csv)
         log = output / "run.log"
@@ -241,7 +245,14 @@ def test_p2rank_251_visualization_points_feed_existing_vina_box_calculation(tmp_
         completed = wait_for(manager, submitted["pocket_prediction_id"])
 
     assert completed["status"] == "completed", completed.get("error")
+    assert len(completed["pockets"]) == 1
     pocket = completed["pockets"][0]
+    predictions_csv = manager.artifact(completed["pocket_prediction_id"], "pockets.csv")[0]
+    points_csv = manager.artifact(completed["pocket_prediction_id"], "points.csv")[0]
+    with predictions_csv.open("r", encoding="utf-8", newline="") as handle:
+        assert [row["rank"] for row in csv.DictReader(handle)] == ["1"]
+    with points_csv.open("r", encoding="utf-8", newline="") as handle:
+        assert {row["pocket"] for row in csv.DictReader(handle)} == {"1"}
     assert pocket["rank"] == 1
     assert pocket["box"]["center_x"] == 10.0
     assert pocket["box"]["center_y"] == 20.0
