@@ -222,7 +222,7 @@ def test_capabilities_reject_non_ascii_bearer_token(api_server):
         api_server,
         "GET",
         "/v1/capabilities",
-        headers={"Authorization": "Bearer 不正确"},
+        headers={"Authorization": "Bearer bad-ÿ-token"},
     )
     assert status == 401
     assert payload["error"] == "pairing_required"
