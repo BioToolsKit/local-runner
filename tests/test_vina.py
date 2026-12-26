@@ -25,6 +25,32 @@ def write_pdbqt(path: Path, atom_name: str = "C") -> Path:
     return path
 
 
+
+def pdbqt_atom_line(
+    serial: int, atom_name: str, residue_name: str, chain: str,
+    residue_number: int, x: float, y: float, z: float, atom_type: str,
+    record: str = "HETATM",
+) -> str:
+    return (
+        f"{record:<6}{serial:5d} {atom_name:<4} {residue_name:>3} "
+        f"{chain}{residue_number:4d}    "
+        f"{x:8.3f}{y:8.3f}{z:8.3f}{1.00:6.2f}{0.00:6.2f}{0.000:10.3f} {atom_type}\n"
+    )
+
+
+def vina_pose_text() -> str:
+    return (
+        "MODEL        1\n"
+        "REMARK VINA RESULT: -8.20 0.000 0.000\n"
+        + pdbqt_atom_line(1, "C1", "LIG", "A", 1, 1.0, 2.0, 3.0, "C")
+        + "ENDMDL\n"
+        + "MODEL        2\n"
+        "REMARK VINA RESULT: -9.10 0.500 1.200\n"
+        + pdbqt_atom_line(1, "C1", "LIG", "A", 1, 4.0, 5.0, 6.0, "C")
+        + "ENDMDL\n"
+    )
+
+
 def base_settings(**overrides) -> DockingSettings:
     values = dict(
         center_x=0.0, center_y=0.0, center_z=0.0,
@@ -76,10 +102,10 @@ def test_successful_vina_run_creates_outputs_and_report(tmp_path: Path):
             return subprocess.CompletedProcess(command, 0, "AutoDock Vina 1.2.7\n", "")
         assert "--log" not in command
         out_path = Path(command[command.index("--out") + 1])
-        out_path.write_text("MODEL 1\nENDMDL\n", encoding="utf-8")
+        out_path.write_text(vina_pose_text(), encoding="utf-8")
         return subprocess.CompletedProcess(
             command, 0,
-            "mode | affinity | dist from best mode\n1 -8.2 0.000 0.000\n2 -7.9 1.120 2.400\n",
+            "mode | affinity | dist from best mode\n1 -8.2 0.000 0.000\n2 -9.1 0.500 1.200\n",
             "",
         )
 
@@ -89,6 +115,18 @@ def test_successful_vina_run_creates_outputs_and_report(tmp_path: Path):
     assert result.vina_version == "AutoDock Vina 1.2.7"
     assert len(result.affinities) == 2
     assert Path(result.output_file).is_file()
+    poses_pdb = job_dir / "docked_poses.pdb"
+    complex_pdb = job_dir / "best_affinity_complex.pdb"
+    assert poses_pdb.is_file()
+    assert complex_pdb.is_file()
+    poses_text = poses_pdb.read_text(encoding="ascii")
+    assert poses_text.count("MODEL") == 2
+    complex_text = complex_pdb.read_text(encoding="ascii")
+    assert "mode 2; affinity -9.10 kcal/mol" in complex_text
+    assert "LIG" in complex_text
+    assert "  4.000   5.000   6.000" in complex_text
+    assert "  1.000   2.000   3.000" not in complex_text
+    assert complex_text.count("HETATM") == 1
     assert Path(result.vina_log).is_file()
     assert "AutoDock Vina output" in Path(result.vina_log).read_text(encoding="utf-8")
     assert "1 -8.2" in Path(result.vina_log).read_text(encoding="utf-8")
