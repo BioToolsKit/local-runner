@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.3
+
+- Replace the arbitrary ±1000 Å docking-box center limit with validation that the Vina box overlaps the selected receptor's parsed PDBQT coordinate extent. Translated coordinate frames remain supported.
+- Enforce the receptor-aware overlap check in API submissions and CLI docking runs, with regression coverage for translated receptors and boxes placed away from the receptor.
+
 ## 0.7.2
 
 - Enforce the same docking-box center and dimension limits in the shared Vina settings validator, including CLI runs (center coordinates: -1000 to 1000 Å; each dimension: 1 to 50 Å).
