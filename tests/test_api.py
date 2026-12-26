@@ -456,6 +456,41 @@ def test_preparation_endpoints_require_pairing(api_server):
     assert payload["error"] == "pairing_required"
 
 
+def test_capabilities_probes_structure_tools_once(monkeypatch, api_server):
+    token = _pair_token(api_server)
+    calls = []
+    structure_tools = {
+        "worker_available": True,
+        "worker_python": "test-python",
+        "pdbfixer_version": "1.0",
+        "openmm_version": "8.0",
+        "molscrub_version": "0.3",
+        "receptor_repair_enabled": True,
+        "ligand_state_enumeration_enabled": True,
+        "setup_instructions": "test setup",
+    }
+
+    def fake_structure_tools_status():
+        calls.append(True)
+        return structure_tools
+
+    monkeypatch.setattr("biotoolskit_runner.api.structure_tools_status", fake_structure_tools_status)
+    monkeypatch.setattr(
+        "biotoolskit_runner.api._p2rank_capability",
+        lambda: {"installed": False, "reason": "not installed", "version": None},
+    )
+    status, payload, _ = request(
+        api_server,
+        "GET",
+        "/v1/capabilities",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 200
+    assert calls == [True]
+    assert payload["structure_tools"] == structure_tools
+    assert payload["preparation"]["pH_enumeration"] is True
+
+
 def test_capabilities_advertise_supported_preparation_formats(api_server):
     token = _pair_token(api_server)
     status, payload, _ = request(
