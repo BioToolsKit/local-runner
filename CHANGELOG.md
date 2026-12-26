@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0
+
+- Release the guided receptor-preparation workflow with non-destructive PDB/mmCIF
+  inspection, reviewed model/chain/component selection, PDBFixer/OpenMM repair
+  assessment, selected-pH hydrogen placement, Meeko parameterization and
+  preparation diagnostics.
+- Add ligand inspection and preparation from SDF, MOL2, isolated single-residue
+  PDB, and SMILES inputs. Coordinate-file inputs are normalized through RDKit
+  before Meeko; PDB inputs are restricted to one isolated residue and include
+  bond-connectivity review warnings.
+- Expose supported ligand formats and preparation capabilities through the
+  authenticated local API, and synchronize the reported CLI version with
+  installed package metadata.
+
 ## 0.5.2
 
 - Normalize whitespace-padded P2Rank CSV headers and values when parsing pocket
