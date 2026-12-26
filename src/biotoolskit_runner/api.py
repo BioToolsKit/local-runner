@@ -270,11 +270,21 @@ def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
             "options": options,
         }
 
-    if input_format == "sdf":
-        allowed = {"structure_type", "input_format", "file_base64", "seed", "optimize", "charge_model"}
+    if input_format in {"sdf", "mol2", "pdb"}:
+        allowed = {
+            "structure_type", "input_format", "file_base64", "filename",
+            "seed", "optimize", "charge_model",
+        }
         required = {"structure_type", "input_format", "file_base64"}
         if set(payload) - allowed or not required.issubset(payload):
-            raise ValueError("SDF ligand preparation accepts structure_type, input_format, file_base64, and optional seed/optimize/charge_model.")
+            raise ValueError("File-based ligand preparation accepts structure_type, input_format, file_base64, filename, and optional seed/optimize/charge_model.")
+        suffix = "." + input_format
+        filename = payload.get("filename", "ligand" + suffix)
+        if (
+            not isinstance(filename, str) or not filename.strip() or len(filename) > 255
+            or Path(filename).suffix.lower() != suffix
+        ):
+            raise ValueError(f"filename must be a valid {suffix} ligand filename.")
         seed = _integer(payload.get("seed", 2026), "seed", 1, 2_147_483_647)
         optimize = payload.get("optimize", True)
         charge_model = payload.get("charge_model", "gasteiger")
@@ -284,7 +294,8 @@ def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
             raise ValueError("charge_model must be gasteiger, nagl, espaloma, or zero.")
         return {
             "structure_type": "ligand",
-            "input_format": "sdf",
+            "input_format": input_format,
+            "filename": Path(filename).name,
             "data": _decode_file_field(
                 payload["file_base64"], "file_base64", MAX_PREPARATION_INPUT_BYTES
             ),
@@ -293,7 +304,7 @@ def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
             "charge_model": charge_model,
         }
 
-    if input_format == "smiles":
+    if input_format == "smiles":    if input_format == "smiles":
         allowed = {"structure_type", "input_format", "smiles", "name", "seed", "optimize", "charge_model"}
         required = {"structure_type", "input_format", "smiles"}
         if set(payload) - allowed or not required.issubset(payload):
@@ -321,7 +332,7 @@ def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
             "charge_model": charge_model,
         }
 
-    raise ValueError("Ligand input_format must be 'sdf' or 'smiles'.")
+    raise ValueError("Ligand input_format must be 'sdf', 'mol2', 'pdb' or 'smiles'.")
 
 
 def _parse_pocket_request(payload: dict[str, object]) -> dict[str, object]:
@@ -623,6 +634,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "structure_tools": structure_tools_info,
                 "preparation": {
                     "receptor_formats": ["pdb", "cif", "mmcif"],
+                    "ligand_file_formats": ["sdf", "mol2", "pdb"],
                     "guided_receptor_workflow": True,
                     "requires_model_selection_for_ensembles": True,
                     "component_retention_default": "preserve",
@@ -633,12 +645,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     "pdbqt_quality_control": True,
                     "ligand_charge_models": ["gasteiger", "nagl", "espaloma", "zero"],
                     "ligand_state_enumeration": True,
-                    "ligand_file_formats": ["sdf"],
+                    "ligand_file_formats": ["sdf", "mol2", "pdb"],
                     "ligand_text_formats": ["smiles"],
                     "maximum_input_bytes": MAX_PREPARATION_INPUT_BYTES,
                     "inspection_formats": {
                         "receptor": ["pdb", "cif", "mmcif"],
-                        "ligand": ["sdf", "smiles"],
+                        "ligand": ["sdf", "mol2", "pdb", "smiles"],
                     },
                     "inspection_maximum_input_bytes": MAX_INSPECTION_BYTES,
                     "pH_enumeration": structure_tools_info["ligand_state_enumeration_enabled"],
@@ -886,9 +898,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
                             options=request_data["options"],
                             parser=request_data["parser"],
                         )
-                    elif request_data["input_format"] == "sdf":
-                        preparation = self.server.preparation_manager.submit_ligand_sdf(
+                    elif request_data["input_format"] in {"sdf", "mol2", "pdb"}:
+                        preparation = self.server.preparation_manager.submit_ligand_file(
                             request_data["data"],
+                            input_format=request_data["input_format"],
+                            filename=request_data["filename"],
                             seed=request_data["seed"],
                             optimize=request_data["optimize"],
                             charge_model=request_data["charge_model"],
