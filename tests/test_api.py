@@ -337,6 +337,12 @@ def test_job_submission_validates_payload_and_docking_settings(api_server):
     assert status == 400
     assert "dimension" in payload["message"]
 
+    invalid = _job_body()
+    invalid["settings"]["center_z"] = 1000.01
+    status, payload, _ = request(api_server, "POST", "/v1/jobs", body=invalid, headers=headers)
+    assert status == 400
+    assert "center coordinates" in payload["message"]
+
 
 def test_job_submit_status_and_artifact_download(api_server, tmp_path):
     token = _pair_token(api_server)

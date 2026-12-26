@@ -37,9 +37,13 @@ existing scripts. The GitHub repository path remains
   protein or protein–ligand complex. PDB bond orders may be inferred from CONECT
   records and/or coordinates, so verify connectivity and aromaticity carefully.
   Prefer SDF or MOL2 when authoritative bond orders are available.
-- A binding site must be defined by the user. BioToolsKit does not yet infer a
-  binding pocket. Use co-crystallized ligand coordinates or a validated pocket
-  definition to set the Vina box.
+- A binding site must be reviewed before docking. The local website can use
+  P2Rank to rank candidate pockets, but the user remains responsible for
+  confirming the biologically relevant site. Co-crystallized ligand coordinates
+  are another useful reference when available.
+- Docking-box centers are limited to -1000 through 1000 Å per coordinate, and
+  each box dimension must be between 1 and 50 Å. The website also requires an
+  explicit confirmation of the selected box before submitting a job.
 - The default MMFF94s/UFF geometry minimization is not a pH or force-field
   parametrization of the receptor. It only minimizes the RDKit ligand conformer.
 - Docking scores are model outputs, not experimental binding affinities.
@@ -384,7 +388,7 @@ biotoolskit-dock dock \
 Each job uses a new directory under `biotoolskit_runs/` by default. Successful
 docking produces `docked_poses.pdbqt`, a multi-model `docked_poses.pdb`, and
 `best_affinity_complex.pdb` (the prepared receptor plus the ligand pose with
-the lowest Vina affinity score). Vina and runner logs are also retained locally.
+the lowest (most negative) Vina docking score). Vina and runner logs are also retained locally.
 The structured `run.json` report is kept for diagnostics but is not exposed as
 a downloadable artifact.
 
@@ -460,7 +464,7 @@ executable paths, or arbitrary filesystem paths.
 - [x] Ligand SDF, MOL2 and isolated PDB preparation with RDKit + Meeko
 - [x] SMILES-to-3D ligand generation with RDKit + Meeko
 - [x] Reports and logs for preparation and docking
-- [x] Dock 0.7.1: authenticated non-destructive inspection and guided preparation workflow
+- [x] Dock 0.7.2: authenticated non-destructive inspection, guided preparation and shared docking-box validation
 - [x] Core and chemistry CI tests
 - [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
 - [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
@@ -468,7 +472,10 @@ executable paths, or arbitrary filesystem paths.
 - [x] Authenticated local docking job API with isolated job directories
 - [x] Job status, cancellation, artifact download and cleanup endpoints
 - [x] Website pairing and connection UI
-- [ ] Website docking-job submission form
+- [x] Website docking browser regression checks for bounds, confirmation and valid job submission
+- [x] Website docking-job submission, progress, cancellation, results and cleanup UI
+- [x] Browser-level Dock page regression tests (Playwright)
+- [x] Website docking-job submission form
 - [x] Windows setup script (CLI bootstrap; not a packaged desktop installer)
 - [ ] Windows desktop installer
 - [ ] Linux and macOS packages
@@ -637,3 +644,13 @@ Modern Chrome may prompt for Loopback Network Access when an HTTPS website
 connects to \`127.0.0.1\`. That browser permission is separate from BioToolsKit
 pairing. The website must initiate the connection from a user gesture and
 handle permission denial or unsupported browser APIs gracefully.
+
+
+## Dock 0.7.2 docking-box validation
+
+The local Vina settings validator now applies the same search-box constraints to
+CLI and API jobs: each center coordinate must be between -1000 and 1000 Å, and
+each box dimension must be between 1 and 50 Å. The website begins with blank
+center/dimension fields and requires the user to confirm the reviewed box.
+Changing any box field clears the confirmation. P2Rank suggestions populate the
+same fields and still require user review before docking.

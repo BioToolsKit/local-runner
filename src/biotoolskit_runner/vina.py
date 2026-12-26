@@ -29,6 +29,11 @@ from .errors import (
     InputValidationError,
 )
 
+MAX_DOCKING_BOX_CENTER_ANGSTROM = 1000.0
+MIN_DOCKING_BOX_SIZE_ANGSTROM = 1.0
+MAX_DOCKING_BOX_SIZE_ANGSTROM = 50.0
+
+
 _SCORE_ROW = re.compile(
     r"^\s*(?P<mode>\d+)\s+(?P<affinity>-?\d+(?:\.\d+)?)"
     r"(?:\s+(?P<rmsd_lb>-?\d+(?:\.\d+)?))?"
@@ -116,6 +121,14 @@ def _validate_settings(settings: DockingSettings) -> None:
         raise InputValidationError("Docking box coordinates and dimensions must be finite numbers.")
     if not all(value > 0 for value in dimensions):
         raise InputValidationError("Docking box dimensions must all be greater than zero.")
+    if not all(abs(value) <= MAX_DOCKING_BOX_CENTER_ANGSTROM for value in coordinates):
+        raise InputValidationError(
+            "Docking box center coordinates must be between -1000 and 1000 Angstroms."
+        )
+    if not all(MIN_DOCKING_BOX_SIZE_ANGSTROM <= value <= MAX_DOCKING_BOX_SIZE_ANGSTROM for value in dimensions):
+        raise InputValidationError(
+            "Each docking box dimension must be between 1 and 50 Angstroms."
+        )
     if settings.cpu < 1:
         raise InputValidationError("CPU count must be at least 1.")
     if settings.exhaustiveness < 1:

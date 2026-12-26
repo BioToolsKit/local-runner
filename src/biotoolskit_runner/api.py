@@ -44,7 +44,13 @@ from .pocket_jobs import (
     PocketJobManager,
     PocketNotFoundError,
 )
-from .vina import DockingSettings, _validate_settings
+from .vina import (
+    MAX_DOCKING_BOX_CENTER_ANGSTROM,
+    MAX_DOCKING_BOX_SIZE_ANGSTROM,
+    MIN_DOCKING_BOX_SIZE_ANGSTROM,
+    DockingSettings,
+    _validate_settings,
+)
 
 DEFAULT_ALLOWED_ORIGIN = "https://biotoolskit.github.io"
 MAX_JSON_BYTES = 16 * 1024
@@ -146,10 +152,14 @@ def _parse_job_request(
         )
 
     center = [_number(raw[f"center_{axis}"], f"center_{axis}") for axis in "xyz"]
-    if any(abs(value) > 1000 for value in center):
+    if any(abs(value) > MAX_DOCKING_BOX_CENTER_ANGSTROM for value in center):
         raise ValueError("Docking box center coordinates must be between -1000 and 1000 Å.")
     sizes = [_number(raw[f"size_{axis}"], f"size_{axis}") for axis in "xyz"]
-    if any(value < 1 or value > 50 for value in sizes):
+    if any(
+        value < MIN_DOCKING_BOX_SIZE_ANGSTROM or
+        value > MAX_DOCKING_BOX_SIZE_ANGSTROM
+        for value in sizes
+    ):
         raise ValueError("Each docking box dimension must be between 1 and 50 Å.")
 
     cpu_limit = max(1, min(8, os.cpu_count() or 1))

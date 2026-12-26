@@ -14,7 +14,7 @@ from biotoolskit_runner.errors import (
     DockingExecutionError,
     InputValidationError,
 )
-from biotoolskit_runner.vina import DockingSettings, parse_affinities, run_vina
+from biotoolskit_runner.vina import DockingSettings, _validate_settings, parse_affinities, run_vina
 
 
 def write_pdbqt(path: Path, atom_name: str = "C") -> Path:
@@ -88,6 +88,33 @@ def test_rejects_zero_box_dimension(tmp_path: Path):
     ligand = write_pdbqt(tmp_path / "ligand.pdbqt")
     with pytest.raises(InputValidationError, match="greater than zero"):
         run_vina(receptor, ligand, base_settings(size_x=0.0), vina_binary="vina", workdir=tmp_path / "job")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"center_x": 1000.01}, "center coordinates must be between -1000 and 1000"),
+        ({"center_y": -1000.01}, "center coordinates must be between -1000 and 1000"),
+        ({"size_x": 0.5}, "dimension must be between 1 and 50"),
+        ({"size_y": 50.01}, "dimension must be between 1 and 50"),
+    ],
+)
+def test_rejects_docking_box_outside_supported_bounds(overrides: dict, message: str):
+    with pytest.raises(InputValidationError, match=message):
+        _validate_settings(base_settings(**overrides))
+
+
+def test_accepts_docking_box_boundary_values():
+    _validate_settings(
+        base_settings(
+            center_x=-1000.0,
+            center_y=1000.0,
+            center_z=0.0,
+            size_x=1.0,
+            size_y=50.0,
+            size_z=20.0,
+        )
+    )
 
 
 def test_successful_vina_run_creates_outputs_and_report(tmp_path: Path):
