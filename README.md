@@ -381,15 +381,21 @@ biotoolskit-dock dock \
   --num-modes 9
 ```
 
-Each job uses a new directory under `biotoolskit_runs/` by default. It contains
-the docked PDBQT poses, Vina log, runner log and `run.json` report.
+Each job uses a new directory under `biotoolskit_runs/` by default. Successful
+docking produces `docked_poses.pdbqt`, a multi-model `docked_poses.pdb`, and
+`best_affinity_complex.pdb` (the prepared receptor plus the ligand pose with
+the lowest Vina affinity score). Vina and runner logs are also retained locally.
+The structured `run.json` report is kept for diagnostics but is not exposed as
+a downloadable artifact.
 
 ## Output and diagnostics
 
 Preparation writes a `.prepare.log` and a `.prepare.json` report. Docking
-writes `runner.log`, `vina.log` and `run.json`. Non-zero process exit codes,
-missing outputs and timeouts are reported as errors. Existing output files are
-not overwritten.
+writes all-pose PDB/PDBQT files, the best-affinity receptor–ligand complex PDB,
+`runner.log`, `vina.log` and a private `run.json` report. Only the pose PDB,
+pose PDBQT, complex PDB and diagnostic logs are downloadable through the local
+job API. Non-zero process exit codes, missing outputs and timeouts are reported
+as errors. Existing output files are not overwritten.
 
 ## Development and tests
 
@@ -519,7 +525,7 @@ Current endpoints:
 
 ### Dock 0.7.1: guided structure preparation
 
-Dock 0.6 expands structure inspection into a single reviewable preparation
+Dock 0.7.1 expands structure inspection into a single reviewable preparation
 workflow. The original upload is never modified. Every cleanup decision and
 repair action is written to a separate audit report.
 
