@@ -1,3 +1,8 @@
+from importlib.metadata import version as distribution_version
+
+import pytest
+
+from biotoolskit_runner import __version__
 from biotoolskit_runner.cli import build_parser
 
 
@@ -94,3 +99,14 @@ def test_serve_cli_accepts_explicit_development_origin():
 def test_dock_command_is_the_primary_cli_name():
     parser = build_parser()
     assert parser.prog == "biotoolskit-dock"
+
+
+def test_cli_version_matches_installed_distribution_metadata(capsys):
+    package_version = distribution_version("biotoolskit-dock")
+    assert __version__ == package_version
+
+    with pytest.raises(SystemExit) as exit_info:
+        build_parser().parse_args(["--version"])
+
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"BioToolsKit Dock {package_version}"
