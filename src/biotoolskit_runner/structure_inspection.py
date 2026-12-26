@@ -588,7 +588,7 @@ def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
         else:
             raise ValueError("Ligand inspection supports SDF, MOL2, isolated PDB and SMILES.")
 
-        if enumerate_states:        if enumerate_states:
+        if enumerate_states:
             ph_low = payload.get("ph_low", 7.4)
             ph_high = payload.get("ph_high", ph_low)
             if (
