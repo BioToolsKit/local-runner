@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__
+from .errors import InputValidationError
 from .jobs import (
     MAX_JOB_TIMEOUT_SECONDS,
     DockingJobManager,
@@ -45,10 +46,10 @@ from .pocket_jobs import (
     PocketNotFoundError,
 )
 from .vina import (
-    MAX_DOCKING_BOX_CENTER_ANGSTROM,
     MAX_DOCKING_BOX_SIZE_ANGSTROM,
     MIN_DOCKING_BOX_SIZE_ANGSTROM,
     DockingSettings,
+    _validate_docking_box_against_receptor,
     _validate_settings,
 )
 
@@ -152,8 +153,6 @@ def _parse_job_request(
         )
 
     center = [_number(raw[f"center_{axis}"], f"center_{axis}") for axis in "xyz"]
-    if any(abs(value) > MAX_DOCKING_BOX_CENTER_ANGSTROM for value in center):
-        raise ValueError("Docking box center coordinates must be between -1000 and 1000 Å.")
     sizes = [_number(raw[f"size_{axis}"], f"size_{axis}") for axis in "xyz"]
     if any(
         value < MIN_DOCKING_BOX_SIZE_ANGSTROM or
@@ -183,7 +182,11 @@ def _parse_job_request(
         cpu=cpu, exhaustiveness=exhaustiveness, num_modes=num_modes,
         energy_range=energy_range, min_rmsd=min_rmsd, seed=seed,
     )
-    _validate_settings(settings)
+    try:
+        _validate_settings(settings)
+        _validate_docking_box_against_receptor(receptor_bytes, settings)
+    except InputValidationError as exc:
+        raise ValueError(str(exc)) from exc
     return receptor_bytes, ligand_bytes, settings
 
 
