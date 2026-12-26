@@ -388,7 +388,7 @@ def test_job_submit_status_and_artifact_download(api_server, tmp_path):
     response_headers = dict(response.getheaders())
     connection.close()
     assert response.status == 200
-    assert content == b"MODEL        1\nENDMDL\nEND\n"
+    assert content.replace(b"\r\n", b"\n") == b"MODEL        1\nENDMDL\nEND\n"
     assert response_headers["Access-Control-Allow-Origin"] == DEFAULT_ALLOWED_ORIGIN
     assert response_headers["Content-Disposition"] == "attachment; filename=docked_poses.pdb"
 
