@@ -13,6 +13,7 @@ import pytest
 
 from biotoolskit_runner.api import (
     DEFAULT_ALLOWED_ORIGIN,
+    _parse_preparation_request,
     PAIRING_TTL_SECONDS,
     create_local_server,
     validate_allowed_origin,
@@ -505,9 +506,9 @@ def test_capabilities_advertise_supported_preparation_formats(api_server):
     assert "prepare_receptor" in payload["operations"]
     assert "prepare_ligand" in payload["operations"]
     assert payload["preparation"]["inspection_formats"]["receptor"] == ["pdb", "cif", "mmcif"]
-    assert payload["preparation"]["inspection_formats"]["ligand"] == ["sdf", "smiles"]
+    assert payload["preparation"]["inspection_formats"]["ligand"] == ["sdf", "mol2", "pdb", "smiles"]
     assert payload["preparation"]["receptor_formats"] == ["pdb", "cif", "mmcif"]
-    assert payload["preparation"]["ligand_file_formats"] == ["sdf"]
+    assert payload["preparation"]["ligand_file_formats"] == ["sdf", "mol2", "pdb"]
     assert payload["preparation"]["ligand_text_formats"] == ["smiles"]
     assert payload["preparation"]["pocket_prediction"] is False
 
@@ -658,7 +659,7 @@ def test_ligand_sdf_preparation_api_returns_prepared_pdbqt_and_report(api_server
         "seed": 2026,
         "optimize": True,
     }
-    with patch("biotoolskit_runner.preparation_jobs.prepare_ligand_from_sdf", side_effect=fake_prepare_ligand):
+    with patch("biotoolskit_runner.preparation_jobs.prepare_ligand_from_file", side_effect=fake_prepare_ligand):
         status, payload, _ = request(
             api_server, "POST", "/v1/preparations", body=body, headers=headers
         )
@@ -896,3 +897,36 @@ def test_structure_inspection_endpoint_rejects_extra_fields(api_server):
     )
     assert status == 400
     assert payload["error"] == "invalid_structure_inspection_request"
+
+
+@pytest.mark.parametrize(
+    ("input_format", "filename", "payload_bytes"),
+    [
+        ("pdb", "ligand.pdb", b"HETATM ligand\\n"),
+        ("mol2", "ligand.mol2", b"@<TRIPOS>MOLECULE\\nligand\\n"),
+        ("sdf", "ligand.sdf", b"ligand\\n"),
+    ],
+)
+def test_preparation_parser_accepts_supported_ligand_file_formats(
+    input_format: str, filename: str, payload_bytes: bytes
+):
+    parsed = _parse_preparation_request({
+        "structure_type": "ligand",
+        "input_format": input_format,
+        "filename": filename,
+        "file_base64": base64.b64encode(payload_bytes).decode("ascii"),
+    })
+    assert parsed["structure_type"] == "ligand"
+    assert parsed["input_format"] == input_format
+    assert parsed["filename"] == filename
+    assert parsed["data"] == payload_bytes
+
+
+def test_preparation_parser_rejects_mismatched_ligand_extension():
+    with pytest.raises(ValueError, match="valid .mol2"):
+        _parse_preparation_request({
+            "structure_type": "ligand",
+            "input_format": "mol2",
+            "filename": "ligand.pdb",
+            "file_base64": base64.b64encode(b"@<TRIPOS>MOLECULE\\nligand\\n").decode("ascii"),
+        })
