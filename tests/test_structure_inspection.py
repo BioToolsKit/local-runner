@@ -131,7 +131,7 @@ def test_sdf_inspection_accepts_a_single_sd_record_with_standard_delimiter(tmp_p
     writer.write(Chem.MolFromSmiles("CCO"))
     writer.close()
     data = source.read_bytes()
-    assert data.rstrip().endswith(b"$$")
+    assert data.rstrip().endswith(b"$" * 4)
 
     report = inspect_ligand_structure(
         input_format="sdf",

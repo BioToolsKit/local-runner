@@ -575,7 +575,7 @@ def test_receptor_preparation_api_job_download_and_cleanup(api_server):
     content = response.read()
     connection.close()
     assert response.status == 200
-    assert content == b"ATOM receptor\\nEND\\n"
+    assert content.replace(b"\r\n", b"\n") == b"ATOM receptor\nEND\n"
 
     status, cleaned, _ = request(
         api_server,

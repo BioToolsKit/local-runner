@@ -366,7 +366,9 @@ def inspect_ligand_structure(
 
     if normalized_format == "sdf":
         text = _decode_structure_text(data or b"", "Ligand SDF")
-        records = [record.strip() for record in text.split("$$$$") if record.strip()]
+        # Keep the leading blank title line in the SD Mol block; RDKit expects
+        # all three header lines before atom/bond counts.
+        records = [record.rstrip("\r\n") for record in text.split("$" * 4) if record.strip()]
         if len(records) != 1:
             raise ValueError(
                 "SDF inspection requires exactly one valid molecule; "
