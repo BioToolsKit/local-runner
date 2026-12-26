@@ -14,6 +14,7 @@ from typing import Any, Callable
 from .jobs import default_jobs_directory
 from .preparation import (
     PreparationResult,
+    prepare_ligand_from_file,
     prepare_ligand_from_sdf,
     prepare_ligand_from_smiles,
 )
@@ -62,7 +63,9 @@ def _validate_file_bytes(data: bytes, label: str, suffix: str) -> None:
     if suffix == ".pdb" and not any(
         line.startswith(("ATOM  ", "HETATM")) for line in text.splitlines()
     ):
-        raise ValueError("Receptor PDB contains no ATOM/HETATM records.")
+        raise ValueError("PDB contains no ATOM/HETATM records.")
+    if suffix == ".mol2" and text.count("@<TRIPOS>MOLECULE") != 1:
+        raise ValueError("MOL2 input must contain exactly one @<TRIPOS>MOLECULE record.")
 
 
 @dataclass
@@ -131,6 +134,43 @@ class PreparationJobManager:
 
         return self._submit("receptor", normalized_format.upper(), run)
 
+    def submit_ligand_file(
+        self,
+        data: bytes,
+        *,
+        input_format: str = "sdf",
+        filename: str | None = None,
+        seed: int = 2026,
+        optimize: bool = True,
+        charge_model: str = "gasteiger",
+    ) -> dict[str, Any]:
+        normalized = input_format.lower().lstrip(".")
+        suffixes = {"sdf": ".sdf", "mol2": ".mol2", "pdb": ".pdb"}
+        if normalized not in suffixes:
+            raise ValueError("Ligand file preparation supports SDF, MOL2 and PDB.")
+        suffix = suffixes[normalized]
+        safe_filename = Path(filename or ("ligand" + suffix)).name
+        if Path(safe_filename).suffix.lower() != suffix:
+            raise ValueError(f"Ligand filename must end with {suffix}.")
+        _validate_file_bytes(data, "Ligand " + normalized.upper(), suffix)
+        if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
+            raise ValueError("charge_model must be gasteiger, nagl, espaloma, or zero.")
+        _validate_seed(seed)
+        if not isinstance(optimize, bool):
+            raise ValueError("Ligand optimization flag must be true or false.")
+
+        def run(directory: Path) -> PreparationResult:
+            source = directory / ("input_ligand" + suffix)
+            output = directory / "prepared_ligand.pdbqt"
+            source.write_bytes(data)
+            return prepare_ligand_from_file(
+                source, output, input_format=normalized,
+                seed=seed, optimize=optimize, charge_model=charge_model,
+                timeout_seconds=MAX_LIGAND_PREPARATION_SECONDS,
+            )
+
+        return self._submit("ligand", normalized.upper(), run)
+
     def submit_ligand_sdf(
         self,
         data: bytes,
@@ -139,29 +179,13 @@ class PreparationJobManager:
         optimize: bool = True,
         charge_model: str = "gasteiger",
     ) -> dict[str, Any]:
-        _validate_file_bytes(data, "Ligand SDF", ".sdf")
-        if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
-            raise ValueError("charge_model must be gasteiger, nagl, espaloma, or zero.")
-        _validate_seed(seed)
-        if not isinstance(optimize, bool):
-            raise ValueError("Ligand optimization flag must be true or false.")
+        """Backward-compatible SDF submission helper."""
+        return self.submit_ligand_file(
+            data, input_format="sdf", filename="ligand.sdf",
+            seed=seed, optimize=optimize, charge_model=charge_model,
+        )
 
-        def run(directory: Path) -> PreparationResult:
-            source = directory / "input_ligand.sdf"
-            output = directory / "prepared_ligand.pdbqt"
-            source.write_bytes(data)
-            return prepare_ligand_from_sdf(
-                source,
-                output,
-                seed=seed,
-                optimize=optimize,
-                charge_model=charge_model,
-                timeout_seconds=MAX_LIGAND_PREPARATION_SECONDS,
-            )
-
-        return self._submit("ligand", "SDF", run)
-
-    def submit_ligand_smiles(
+    def submit_ligand_smiles(    def submit_ligand_smiles(
         self,
         smiles: str,
         *,
