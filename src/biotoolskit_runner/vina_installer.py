@@ -25,7 +25,7 @@ EXPECTED_ASSET_URL = (
     "https://github.com/forlilab/AutoDock-Vina/releases/download/"
     f"{RELEASE_TAG}/{EXPECTED_ASSET_NAME}"
 )
-USER_AGENT = "BioToolsKit-Local-Runner"
+USER_AGENT = "BioToolsKit-Dock"
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 

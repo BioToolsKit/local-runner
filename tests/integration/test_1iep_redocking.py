@@ -29,7 +29,7 @@ def _download_fixture(filename: str, destination: Path) -> None:
     url = f"{DATA_BASE}/{filename}"
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "BioToolsKit-Local-Runner-integration-test"},
+        headers={"User-Agent": "BioToolsKit-Dock-integration-test"},
     )
     with urllib.request.urlopen(request, timeout=60) as response:
         if not response.geturl().startswith("https://"):

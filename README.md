@@ -8,7 +8,7 @@ bounded docking jobs using prepared receptor and ligand PDBQT files.
 The BioToolsKit Dock API powers the single-page Molecular Docking Studio on the BioToolsKit website. The preferred Windows/Linux/macOS command is `biotoolskit-dock`. The old
 `biotoolskit-runner` command remains installed as a compatibility alias for
 existing scripts. The GitHub repository path remains
-`BioToolsKit/local-runner` so current clone URLs continue to work.
+`BioToolsKit/biotoolskit-dock` as the canonical source repository.
 
 ## Current capabilities
 
@@ -66,7 +66,7 @@ python -m pip install -e ".[test]"
 For a fresh Windows x86-64 installation, clone the repository and run the included setup script:
 
 ```bat
-git clone https://github.com/BioToolsKit/local-runner.git biotoolskit-dock
+git clone https://github.com/BioToolsKit/biotoolskit-dock.git biotoolskit-dock
 cd /d biotoolskit-dock
 call setup_windows.bat
 ```
@@ -151,7 +151,7 @@ from conda-forge into that same environment.
 Requires Git and Conda/Miniforge with shell activation configured:
 
 ```bash
-git clone https://github.com/BioToolsKit/local-runner.git biotoolskit-dock
+git clone https://github.com/BioToolsKit/biotoolskit-dock.git biotoolskit-dock
 cd "$HOME/biotoolskit-dock"
 conda env create -f environment.yml
 conda activate biotoolskit-dock
