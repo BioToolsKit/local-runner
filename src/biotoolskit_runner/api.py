@@ -304,7 +304,7 @@ def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
             "charge_model": charge_model,
         }
 
-    if input_format == "smiles":    if input_format == "smiles":
+    if input_format == "smiles":
         allowed = {"structure_type", "input_format", "smiles", "name", "seed", "optimize", "charge_model"}
         required = {"structure_type", "input_format", "smiles"}
         if set(payload) - allowed or not required.issubset(payload):
