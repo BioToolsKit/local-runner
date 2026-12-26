@@ -173,7 +173,7 @@ def test_ligand_sdf_preparation_job_records_normalized_structure(tmp_path: Path)
             preparation_mode=None,
         )
 
-    with patch("biotoolskit_runner.preparation_jobs.prepare_ligand_from_sdf", side_effect=fake_prepare) as mocked:
+    with patch("biotoolskit_runner.preparation_jobs.prepare_ligand_from_file", side_effect=fake_prepare) as mocked:
         job = manager.submit_ligand_sdf(sdf, seed=77, optimize=False)
         completed = wait_for(manager, job["preparation_id"])
 
