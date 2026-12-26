@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2
+
+- Enforce the same docking-box center and dimension limits in the shared Vina settings validator, including CLI runs (center coordinates: -1000 to 1000 Å; each dimension: 1 to 50 Å).
+- Add regression tests for invalid and boundary-value docking boxes.
+
 ## 0.7.1
 
 - Require an explicit coordinate-model selection in guided receptor preparation;
