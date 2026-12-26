@@ -345,7 +345,14 @@ def test_job_submit_status_and_artifact_download(api_server, tmp_path):
     def fake_run_vina(receptor, ligand, settings, **kwargs):
         run_directory = Path(kwargs["workdir"])
         run_directory.mkdir()
-        (run_directory / "docked_poses.pdbqt").write_bytes(b"MODEL 1\nENDMDL\n")
+        (run_directory / "docked_poses.pdbqt").write_text("MODEL 1\nENDMDL\n", encoding="utf-8")
+        (run_directory / "docked_poses.pdb").write_text("MODEL        1\nENDMDL\nEND\n", encoding="utf-8")
+        (run_directory / "best_affinity_complex.pdb").write_text(
+            "REMARK   Best-affinity receptor-ligand complex\n"
+            "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00  0.00           C\n"
+            "HETATM    2  C1  LIG Z   1       4.000   5.000   6.000  1.00  0.00           C\nEND\n",
+            encoding="utf-8",
+        )
         (run_directory / "vina.log").write_text("mock Vina output\n", encoding="utf-8")
         (run_directory / "runner.log").write_text("mock runner log\n", encoding="utf-8")
         (run_directory / "run.json").write_text('{"status":"completed"}', encoding="utf-8")
@@ -362,11 +369,14 @@ def test_job_submit_status_and_artifact_download(api_server, tmp_path):
         completed = _wait_for_job(api_server, token, job_id, "completed")
 
     assert completed["vina_version"] == "AutoDock Vina 1.2.7"
+    assert "docked_poses.pdb" in completed["files"]
     assert "docked_poses.pdbqt" in completed["files"]
+    assert "best_affinity_complex.pdb" in completed["files"]
+    assert "run.json" not in completed["files"]
 
     connection = http.client.HTTPConnection("127.0.0.1", api_server.server_port, timeout=3)
     connection.request(
-        "GET", f"/v1/jobs/{job_id}/files/docked_poses.pdbqt",
+        "GET", f"/v1/jobs/{job_id}/files/docked_poses.pdb",
         headers={
             "Origin": DEFAULT_ALLOWED_ORIGIN,
             "Host": f"127.0.0.1:{api_server.server_port}",
@@ -378,9 +388,15 @@ def test_job_submit_status_and_artifact_download(api_server, tmp_path):
     response_headers = dict(response.getheaders())
     connection.close()
     assert response.status == 200
-    assert content == b"MODEL 1\nENDMDL\n"
+    assert content == b"MODEL        1\nENDMDL\nEND\n"
     assert response_headers["Access-Control-Allow-Origin"] == DEFAULT_ALLOWED_ORIGIN
-    assert response_headers["Content-Disposition"] == "attachment; filename=docked_poses.pdbqt"
+    assert response_headers["Content-Disposition"] == "attachment; filename=docked_poses.pdb"
+
+    status, payload, _ = request(
+        api_server, "GET", f"/v1/jobs/{job_id}/files/run.json", headers=headers
+    )
+    assert status == 404
+    assert payload["error"] == "artifact_not_found"
 
     job_directory = api_server.job_manager.root / job_id
     assert job_directory.is_dir()
