@@ -8,7 +8,7 @@ bounded docking jobs using prepared receptor and ligand PDBQT files.
 The BioToolsKit Dock API powers the single-page Molecular Docking Studio on the BioToolsKit website. The preferred Windows/Linux/macOS command is `biotoolskit-dock`. The old
 `biotoolskit-runner` command remains installed as a compatibility alias for
 existing scripts. The GitHub repository path remains
-`BioToolsKit/local-runner` so current clone URLs continue to work.
+`BioToolsKit/biotoolskit-dock` as the canonical source repository.
 
 ## Current capabilities
 
