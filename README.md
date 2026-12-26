@@ -566,9 +566,9 @@ separate pH-dependent protomer/tautomer candidates. No candidate is selected
 automatically. The user reviews and chooses a candidate, then RDKit prepares
 hydrogens and 3D geometry and Meeko generates PDBQT using a selected charge
 model. The output report records the charge model and PDBQT validation results.
-This Dock workflow requests protomer/tautomer microstates; it does not request
-stereoisomer enumeration. Existing and unspecified stereocentres are reported
-for separate user review.
+RDKit also enumerates unassigned stereocentres into explicit stereoisomer
+candidates alongside the protomer/tautomer microstates. No chemical or
+stereochemical candidate is selected automatically.
 
 The default ligand charge model is Gasteiger. NAGL, Espaloma and zero-charge
 modes are exposed by Meeko but may require their own installed optional

@@ -143,6 +143,10 @@ def _repair_receptor(input_path: Path, output_path: Path, options: dict[str, Any
 def _enumerate_ligand(input_path: Path, output_dir: Path, options: dict[str, Any]) -> dict[str, Any]:
     from rdkit import Chem
     from rdkit.Chem import rdMolDescriptors
+    from rdkit.Chem.EnumerateStereoisomers import (
+        EnumerateStereoisomers,
+        StereoEnumerationOptions,
+    )
     from molscrub import Scrub
 
     input_format = options.get("input_format")
@@ -150,7 +154,13 @@ def _enumerate_ligand(input_path: Path, output_dir: Path, options: dict[str, Any
         molecule = Chem.MolFromSmiles(input_path.read_text(encoding="utf-8").strip())
     elif input_format == "sdf":
         text = input_path.read_text(encoding="utf-8")
-        records = [record.strip() for record in text.split("$$$$") if record.strip()]
+        # Do not strip the leading blank title line: RDKit requires all three
+        # SD Mol-block header lines before atom/bond counts.
+        records = [
+            record.rstrip("\r\n")
+            for record in text.split("$" * 4)
+            if record.strip()
+        ]
         if len(records) != 1:
             raise ValueError(f"MolScrub enumeration requires one SDF molecule; found {len(records)}.")
         molecule = Chem.MolFromMolBlock(records[0], removeHs=False, sanitize=True)
@@ -171,45 +181,65 @@ def _enumerate_ligand(input_path: Path, output_dir: Path, options: dict[str, Any
     states = scrub(molecule)
     output_dir.mkdir(parents=True, exist_ok=True)
     candidates = []
-    seen = set()
-    for index, state in enumerate(states):
-        if len(candidates) >= max_candidates:
-            break
+    seen: set[str] = set()
+    truncated = False
+    for state in states:
         if state is None:
             continue
-        smiles = Chem.MolToSmiles(state, isomericSmiles=True)
-        if smiles in seen:
-            continue
-        seen.add(smiles)
-        state.SetProp("_Name", f"ligand_state_{len(candidates) + 1}")
-        filename = f"ligand_state_{len(candidates) + 1:02d}.sdf"
-        sdf_path = output_dir / filename
-        writer = Chem.SDWriter(str(sdf_path))
-        writer.write(state)
-        writer.close()
-        candidates.append({
-            "candidate_id": f"state_{len(candidates) + 1:02d}",
-            "filename": filename,
-            "canonical_smiles": smiles,
-            "molecular_formula": rdMolDescriptors.CalcMolFormula(state),
-            "formal_charge": int(sum(atom.GetFormalCharge() for atom in state.GetAtoms())),
-            "atom_count": int(state.GetNumAtoms()),
-            "has_3d_coordinates": bool(
-                state.GetNumConformers() and state.GetConformer().Is3D()
-            ),
-        })
+        stereo_options = StereoEnumerationOptions(
+            onlyUnassigned=True,
+            unique=True,
+            maxIsomers=max_candidates,
+        )
+        for stereoisomer in EnumerateStereoisomers(state, options=stereo_options):
+            if len(candidates) >= max_candidates:
+                truncated = True
+                break
+            smiles = Chem.MolToSmiles(stereoisomer, isomericSmiles=True)
+            if smiles in seen:
+                continue
+            seen.add(smiles)
+            stereocentres = Chem.FindMolChiralCenters(
+                stereoisomer, includeUnassigned=True, includeCIP=True
+            )
+            unspecified_stereocentres = sum(
+                1 for _, label in stereocentres if label == "?"
+            )
+            candidate_number = len(candidates) + 1
+            candidate_id = f"state_{candidate_number:02d}"
+            stereoisomer.SetProp("_Name", f"ligand_{candidate_id}")
+            filename = f"ligand_{candidate_id}.sdf"
+            sdf_path = output_dir / filename
+            writer = Chem.SDWriter(str(sdf_path))
+            writer.write(stereoisomer)
+            writer.close()
+            candidates.append({
+                "candidate_id": candidate_id,
+                "filename": filename,
+                "canonical_smiles": smiles,
+                "molecular_formula": rdMolDescriptors.CalcMolFormula(stereoisomer),
+                "formal_charge": int(sum(atom.GetFormalCharge() for atom in stereoisomer.GetAtoms())),
+                "atom_count": int(stereoisomer.GetNumAtoms()),
+                "stereocentre_count": len(stereocentres),
+                "unspecified_stereocentre_count": unspecified_stereocentres,
+                "has_3d_coordinates": bool(
+                    stereoisomer.GetNumConformers() and stereoisomer.GetConformer().Is3D()
+                ),
+            })
+        if truncated:
+            break
     if not candidates:
-        raise ValueError("MolScrub did not return any valid ligand states.")
+        raise ValueError("MolScrub/RDKit did not return any valid ligand-state candidates.")
 
     return {
         "available": True,
         "pH_range": {"low": ph_low, "high": ph_high},
         "candidate_count": len(candidates),
         "candidates": candidates,
-        "truncated": len(states) > len(candidates),
+        "truncated": truncated,
         "notes": [
-            "Candidates are alternative protonation/tautomer microstates; none is selected automatically.",
-            "Confirm the intended stereochemical assignment before docking; review the original RDKit stereocentre inventory.",
+            "Candidates combine pH-dependent protomer/tautomer microstates with RDKit enumeration of unspecified stereocentres.",
+            "No chemical or stereochemical candidate is selected automatically.",
         ],
     }
 

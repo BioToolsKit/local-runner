@@ -235,3 +235,42 @@ def test_renumber_after_heterogen_merge_makes_atom_serials_unique():
     result = _renumber_pdb_records(lines)
     serials = [int(line[6:11]) for line in result]
     assert serials == [1, 2, 3, 4]
+
+
+def test_molscrub_and_rdkit_enumerate_unspecified_stereocentres():
+    pytest.importorskip("molscrub")
+    from biotoolskit_runner.guided_preparation import enumerate_ligand_states
+
+    report = enumerate_ligand_states(
+        data=None,
+        smiles="CC(O)C(=O)O",
+        input_format="smiles",
+        ph_low=7.4,
+        ph_high=7.4,
+        max_candidates=8,
+    )
+    smiles = [candidate["canonical_smiles"] for candidate in report["candidates"]]
+    assert len(set(smiles)) == len(smiles)
+    assert report["candidate_count"] >= 2
+    assert all(candidate["unspecified_stereocentre_count"] == 0 for candidate in report["candidates"])
+    assert all(candidate["stereocentre_count"] >= 1 for candidate in report["candidates"])
+
+
+def test_molscrub_state_enumeration_accepts_standard_sdf_header(tmp_path: Path):
+    pytest.importorskip("molscrub")
+    from rdkit import Chem
+    from biotoolskit_runner.guided_preparation import enumerate_ligand_states
+
+    sdf_path = tmp_path / "lactic-acid.sdf"
+    writer = Chem.SDWriter(str(sdf_path))
+    writer.write(Chem.MolFromSmiles("CC(O)C(=O)O"))
+    writer.close()
+    report = enumerate_ligand_states(
+        data=sdf_path.read_bytes(),
+        smiles=None,
+        input_format="sdf",
+        ph_low=7.4,
+        ph_high=7.4,
+        max_candidates=8,
+    )
+    assert report["candidate_count"] >= 2
