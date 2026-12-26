@@ -41,9 +41,11 @@ existing scripts. The GitHub repository path remains
   P2Rank to rank candidate pockets, but the user remains responsible for
   confirming the biologically relevant site. Co-crystallized ligand coordinates
   are another useful reference when available.
-- Docking-box centers are limited to -1000 through 1000 Å per coordinate, and
-  each box dimension must be between 1 and 50 Å. The website also requires an
-  explicit confirmation of the selected box before submitting a job.
+- Docking-box centers are validated against the uploaded receptor PDBQT
+  coordinates: the search box must overlap the receptor's coordinate extent on
+  all three axes. There is no arbitrary absolute coordinate-origin limit, so
+  translated structures remain supported. Each box dimension must be between
+  1 and 50 Å, and the website requires explicit confirmation before submission.
 - The default MMFF94s/UFF geometry minimization is not a pH or force-field
   parametrization of the receptor. It only minimizes the RDKit ligand conformer.
 - Docking scores are model outputs, not experimental binding affinities.
@@ -465,6 +467,7 @@ executable paths, or arbitrary filesystem paths.
 - [x] SMILES-to-3D ligand generation with RDKit + Meeko
 - [x] Reports and logs for preparation and docking
 - [x] Dock 0.7.2: authenticated non-destructive inspection, guided preparation and shared docking-box validation
+- [x] Dock 0.7.3: receptor-aware docking-box overlap validation for API and CLI runs
 - [x] Core and chemistry CI tests
 - [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
 - [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
@@ -619,8 +622,9 @@ and size_z. Optional keys are cpu, exhaustiveness, num_modes, energy_range,
 min_rmsd, and seed. The API reports the detected logical CPU count and the effective job CPU
 limit in the authenticated capabilities response. The website uses that local
 runner value as the CPU-thread input maximum. The API validates finite numeric
-values and bounds: box centers within ±1000 Å, each box dimension from 1–50 Å,
-CPU from 1 to at most 8 cores (and never above the detected logical CPU count),
+values and bounds: the docking box must overlap the receptor's PDBQT
+coordinate extent, each box dimension is 1–50 Å, CPU is from 1 to at most
+8 cores (and never above the detected logical CPU count),
 exhaustiveness 1–32,
 modes 1–20, energy range 0–10, and minimum RMSD 0–5. The runner enforces a
 one-hour maximum execution time and allows only one queued or running job.
@@ -648,9 +652,16 @@ handle permission denial or unsupported browser APIs gracefully.
 
 ## Dock 0.7.2 docking-box validation
 
-The local Vina settings validator now applies the same search-box constraints to
-CLI and API jobs: each center coordinate must be between -1000 and 1000 Å, and
-each box dimension must be between 1 and 50 Å. The website begins with blank
-center/dimension fields and requires the user to confirm the reviewed box.
-Changing any box field clears the confirmation. P2Rank suggestions populate the
-same fields and still require user review before docking.
+The website begins with blank center/dimension fields and requires the user to
+confirm the reviewed box. Changing any box field clears the confirmation.
+P2Rank suggestions populate the same fields and still require user review
+before docking.
+
+## Dock 0.7.3 receptor-aware docking-box validation
+
+The local Vina runner now parses prepared receptor PDBQT atom coordinates and
+requires the user-defined search box to overlap the receptor's coordinate
+extent on all three axes. This check is shared by API submissions and CLI
+docking runs; it replaces the former arbitrary ±1000 Å center limit and
+supports structures whose coordinate origin has been translated. The 1–50 Å
+per-axis dimension limit and explicit website confirmation remain in place.
