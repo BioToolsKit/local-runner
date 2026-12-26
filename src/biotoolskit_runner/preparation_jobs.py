@@ -185,7 +185,7 @@ class PreparationJobManager:
             seed=seed, optimize=optimize, charge_model=charge_model,
         )
 
-    def submit_ligand_smiles(    def submit_ligand_smiles(
+    def submit_ligand_smiles(
         self,
         smiles: str,
         *,
