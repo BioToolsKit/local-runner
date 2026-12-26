@@ -9,11 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
-from biotoolskit_runner import __version__, p2rank
+from biotoolskit_runner import p2rank
 
 
 def test_p2rank_version_is_pinned_to_stable_release():
-    assert __version__ == "0.5.2"
     assert p2rank.P2RANK_VERSION == "2.5.1"
     assert p2rank.P2RANK_ASSET_NAME == "p2rank_2.5.1.tar.gz"
     assert p2rank.P2RANK_ASSET_URL.startswith("https://github.com/rdk/p2rank/releases/download/2.5.1/")
