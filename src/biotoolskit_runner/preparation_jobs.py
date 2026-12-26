@@ -16,8 +16,8 @@ from .preparation import (
     PreparationResult,
     prepare_ligand_from_sdf,
     prepare_ligand_from_smiles,
-    prepare_receptor,
 )
+from .guided_preparation import prepare_guided_receptor
 
 MAX_PREPARATION_INPUT_BYTES = 8 * 1024 * 1024
 MAX_SMILES_CHARACTERS = 8192
@@ -101,24 +101,35 @@ class PreparationJobManager:
         self,
         data: bytes,
         *,
+        input_format: str = "pdb",
+        filename: str = "receptor.pdb",
+        options: dict[str, Any] | None = None,
         parser: str = "auto",
     ) -> dict[str, Any]:
-        _validate_file_bytes(data, "Receptor PDB", ".pdb")
+        normalized_format = input_format.lower().lstrip(".")
+        if normalized_format not in {"pdb", "cif", "mmcif"}:
+            raise ValueError("Receptor preparation supports PDB and mmCIF files.")
+        suffix = ".pdb" if normalized_format == "pdb" else ".cif"
+        _validate_file_bytes(data, "Receptor structure", suffix)
         if parser not in {"auto", "rdkit", "prody"}:
             raise ValueError("Receptor parser must be one of: auto, rdkit, prody.")
+        if not isinstance(filename, str) or not filename.strip() or len(filename) > 255:
+            raise ValueError("Receptor filename must contain 1 to 255 characters.")
+        selected_options = dict(options or {})
 
         def run(directory: Path) -> PreparationResult:
-            source = directory / "input_receptor.pdb"
-            output = directory / "prepared_receptor.pdbqt"
+            source = directory / ("input_receptor.pdb" if normalized_format == "pdb" else "input_receptor.cif")
             source.write_bytes(data)
-            return prepare_receptor(
-                source,
-                output,
-                parser=parser,
-                timeout_seconds=MAX_RECEPTOR_PREPARATION_SECONDS,
+            return prepare_guided_receptor(
+                data,
+                filename=Path(filename).name,
+                input_format=normalized_format,
+                output_directory=directory,
+                options=selected_options,
+                meeko_parser=parser,
             )
 
-        return self._submit("receptor", "PDB", run)
+        return self._submit("receptor", normalized_format.upper(), run)
 
     def submit_ligand_sdf(
         self,
@@ -126,8 +137,11 @@ class PreparationJobManager:
         *,
         seed: int = 2026,
         optimize: bool = True,
+        charge_model: str = "gasteiger",
     ) -> dict[str, Any]:
         _validate_file_bytes(data, "Ligand SDF", ".sdf")
+        if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
+            raise ValueError("charge_model must be gasteiger, nagl, espaloma, or zero.")
         _validate_seed(seed)
         if not isinstance(optimize, bool):
             raise ValueError("Ligand optimization flag must be true or false.")
@@ -141,6 +155,7 @@ class PreparationJobManager:
                 output,
                 seed=seed,
                 optimize=optimize,
+                charge_model=charge_model,
                 timeout_seconds=MAX_LIGAND_PREPARATION_SECONDS,
             )
 
@@ -153,7 +168,10 @@ class PreparationJobManager:
         name: str = "ligand",
         seed: int = 2026,
         optimize: bool = True,
+        charge_model: str = "gasteiger",
     ) -> dict[str, Any]:
+        if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
+            raise ValueError("charge_model must be gasteiger, nagl, espaloma, or zero.")
         if not isinstance(smiles, str) or not smiles.strip():
             raise ValueError("SMILES string cannot be empty.")
         if len(smiles) > MAX_SMILES_CHARACTERS:
@@ -171,6 +189,7 @@ class PreparationJobManager:
                 name=name.strip(),
                 seed=seed,
                 optimize=optimize,
+                charge_model=charge_model,
                 timeout_seconds=MAX_LIGAND_PREPARATION_SECONDS,
             )
 
@@ -224,9 +243,30 @@ class PreparationJobManager:
             normalized = output.with_name(output.stem + ".normalized.sdf")
             if normalized.is_file():
                 artifacts.append(normalized)
+            # Preserve the reviewed receptor's PDB and all stage/audit reports.
+            if job.structure_type == "receptor":
+                artifacts.extend([
+                    job.directory / "cleaned_receptor.pdb",
+                    job.directory / "receptor_cleaning_report.json",
+                    job.directory / "receptor_repair.json",
+                ])
+            allowed_names = (
+                {
+                    "prepared_receptor.pdbqt", "prepared_receptor.prepare.json",
+                    "prepared_receptor.prepare.log", "prepared_receptor.meeko.json",
+                    "cleaned_receptor.pdb", "receptor_cleaning_report.json",
+                    "receptor_repair.json",
+                }
+                if job.structure_type == "receptor"
+                else {
+                    "prepared_ligand.pdbqt", "prepared_ligand.prepare.json",
+                    "prepared_ligand.prepare.log", "prepared_ligand.normalized.sdf",
+                }
+            )
             available = [
                 item.name for item in artifacts
-                if item.is_file() and item.parent.resolve() == job.directory.resolve()
+                if item.name in allowed_names and item.is_file()
+                and item.parent.resolve() == job.directory.resolve()
             ]
             if output.name not in available or report.name not in available or log.name not in available:
                 raise RuntimeError("Preparation completed but one or more required output files are missing.")

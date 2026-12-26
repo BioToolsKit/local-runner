@@ -32,18 +32,26 @@ def wait_for(manager: PreparationJobManager, preparation_id: str, timeout: float
     raise AssertionError("Preparation task did not reach a terminal state.")
 
 
-def fake_preparer(input_file, output_file, **kwargs):
-    output = Path(output_file)
-    output.write_text(PDB_TEXT, encoding="utf-8")
+def fake_guided_receptor(data, filename, input_format, output_directory, options, meeko_parser):
+    directory = Path(output_directory)
+    source = directory / "input_receptor.pdb"
+    output = directory / "prepared_receptor.pdbqt"
+    output.write_text("ATOM receptor\nEND\n", encoding="utf-8")
     report = output.with_suffix(".prepare.json")
     log = output.with_suffix(".prepare.log")
     metadata = output.with_name(output.stem + ".meeko.json")
+    cleaned = directory / "cleaned_receptor.pdb"
+    cleaning_report = directory / "receptor_cleaning_report.json"
+    repair_report = directory / "receptor_repair.json"
     report.write_text('{"status":"completed"}', encoding="utf-8")
     log.write_text("mock preparation log", encoding="utf-8")
     metadata.write_text('{"test":true}', encoding="utf-8")
+    cleaned.write_text("ATOM cleaned\nEND\n", encoding="utf-8")
+    cleaning_report.write_text('{"status":"cleaned"}', encoding="utf-8")
+    repair_report.write_text('{"status":"repaired"}', encoding="utf-8")
     return SimpleNamespace(
         structure_type="receptor",
-        input_file=str(input_file),
+        input_file=str(cleaned),
         output_file=str(output),
         log_file=str(log),
         report_file=str(report),
@@ -55,7 +63,7 @@ def fake_preparer(input_file, output_file, **kwargs):
 
 def test_receptor_preparation_job_creates_artifacts_and_cleans_up(tmp_path: Path):
     manager = PreparationJobManager(root=tmp_path / "jobs")
-    with patch("biotoolskit_runner.preparation_jobs.prepare_receptor", side_effect=fake_preparer) as mocked:
+    with patch("biotoolskit_runner.preparation_jobs.prepare_guided_receptor", side_effect=fake_guided_receptor) as mocked:
         job = manager.submit_receptor(PDB_TEXT.encode("utf-8"))
         assert job["status"] in {"queued", "running", "completed"}
         completed = wait_for(manager, job["preparation_id"])
@@ -68,8 +76,13 @@ def test_receptor_preparation_job_creates_artifacts_and_cleans_up(tmp_path: Path
     assert "prepared_receptor.prepare.log" in completed["files"]
     assert "prepared_receptor.meeko.json" in completed["files"]
     mocked.assert_called_once()
-    source_arg = Path(mocked.call_args.args[0])
+    source_arg = manager._jobs[completed["preparation_id"]].directory / "input_receptor.pdb"
     assert source_arg.read_bytes() == PDB_TEXT.encode("utf-8")
+    assert "cleaned_receptor.pdb" in completed["files"]
+    assert "receptor_cleaning_report.json" in completed["files"]
+    assert "receptor_repair.json" in completed["files"]
+    assert mocked.call_args.kwargs["filename"] == "receptor.pdb"
+    assert mocked.call_args.kwargs["input_format"] == "pdb"
 
     path, filename = manager.artifact(completed["preparation_id"], "prepared_receptor.pdbqt")
     assert filename == "prepared_receptor.pdbqt"
@@ -100,12 +113,12 @@ def test_only_one_preparation_job_runs_at_a_time(tmp_path: Path):
     entered = __import__("threading").Event()
     release = __import__("threading").Event()
 
-    def waiting_preparer(input_file, output_file, **kwargs):
+    def waiting_preparer(data, filename, input_format, output_directory, options, meeko_parser):
         entered.set()
         release.wait(2)
-        return fake_preparer(input_file, output_file, **kwargs)
+        return fake_guided_receptor(data, filename, input_format, output_directory, options, meeko_parser)
 
-    with patch("biotoolskit_runner.preparation_jobs.prepare_receptor", side_effect=waiting_preparer):
+    with patch("biotoolskit_runner.preparation_jobs.prepare_guided_receptor", side_effect=waiting_preparer):
         first = manager.submit_receptor(PDB_TEXT.encode("utf-8"))
         assert entered.wait(1)
         assert manager.is_busy()
@@ -122,12 +135,12 @@ def test_active_preparation_cannot_be_cleaned_up(tmp_path: Path):
     entered = __import__("threading").Event()
     release = __import__("threading").Event()
 
-    def waiting_preparer(input_file, output_file, **kwargs):
+    def waiting_preparer(data, filename, input_format, output_directory, options, meeko_parser):
         entered.set()
         release.wait(2)
-        return fake_preparer(input_file, output_file, **kwargs)
+        return fake_guided_receptor(data, filename, input_format, output_directory, options, meeko_parser)
 
-    with patch("biotoolskit_runner.preparation_jobs.prepare_receptor", side_effect=waiting_preparer):
+    with patch("biotoolskit_runner.preparation_jobs.prepare_guided_receptor", side_effect=waiting_preparer):
         job = manager.submit_receptor(PDB_TEXT.encode("utf-8"))
         assert entered.wait(1)
         with pytest.raises(PreparationConflictError):

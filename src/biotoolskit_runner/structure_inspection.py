@@ -366,7 +366,7 @@ def inspect_ligand_structure(
 
     if normalized_format == "sdf":
         text = _decode_structure_text(data or b"", "Ligand SDF")
-        records = [record.strip() for record in text.split("$$") if record.strip()]
+        records = [record.strip() for record in text.split("$$$$") if record.strip()]
         if len(records) != 1:
             raise ValueError(
                 "SDF inspection requires exactly one valid molecule; "
@@ -472,7 +472,7 @@ def _decode_base64_field(encoded: Any, label: str) -> bytes:
 
 
 def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
-    """Validate a local inspection request and inspect its submitted structure."""
+    """Inspect uploaded structures and optionally provide repair/state proposals."""
     if not isinstance(payload, dict):
         raise ValueError("Inspection request must be a JSON object.")
     structure_type = payload.get("structure_type")
@@ -482,30 +482,102 @@ def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("filename must contain 1 to 255 characters.")
 
     if structure_type == "receptor":
-        allowed = {"structure_type", "input_format", "filename", "file_base64"}
+        allowed = {
+            "structure_type", "input_format", "filename", "file_base64",
+            "include_repair_preview", "model_number", "chain_ids", "altloc_policy",
+        }
         if set(payload) - allowed or not {"structure_type", "input_format", "file_base64"}.issubset(payload):
-            raise ValueError("Protein inspection accepts structure_type, input_format, optional filename, and file_base64.")
+            raise ValueError("Protein inspection accepts structure_type, input_format, filename, file_base64, and optional repair-preview/model settings.")
         if input_format not in SUPPORTED_RECEPTOR_FORMATS:
             raise ValueError("Protein inspection supports PDB and mmCIF.")
+        include_preview = payload.get("include_repair_preview", False)
+        if not isinstance(include_preview, bool):
+            raise ValueError("include_repair_preview must be true or false.")
+        model_number = payload.get("model_number")
+        if model_number is not None and (
+            isinstance(model_number, bool) or not isinstance(model_number, int) or not 1 <= model_number <= 10000
+        ):
+            raise ValueError("model_number must be an integer between 1 and 10000.")
+        chain_ids = payload.get("chain_ids")
+        if chain_ids is not None and (
+            not isinstance(chain_ids, list) or not chain_ids
+            or not all(isinstance(chain, str) and len(chain) <= 4 for chain in chain_ids)
+            or len(set(chain_ids)) != len(chain_ids)
+        ):
+            raise ValueError("chain_ids must be a non-empty list of unique chain identifiers.")
+        altloc_policy = payload.get("altloc_policy")
+        if altloc_policy is not None and (
+            not isinstance(altloc_policy, str)
+            or (altloc_policy != "highest_occupancy" and len(altloc_policy) != 1)
+        ):
+            raise ValueError("altloc_policy must be highest_occupancy or one alternate-location identifier.")
         data = _decode_base64_field(payload["file_base64"], "file_base64")
+        if include_preview:
+            from .guided_preparation import inspect_receptor_repair_preview
+            return inspect_receptor_repair_preview(
+                data, filename=filename, input_format=input_format,
+                model_number=model_number, chain_ids=chain_ids,
+                altloc_policy=altloc_policy,
+            )
         return inspect_protein_structure(data, filename=filename, input_format=input_format)
 
     if structure_type == "ligand":
+        enumeration_keys = {"enumerate_states", "ph_low", "ph_high", "max_candidates"}
+        enumerate_states = payload.get("enumerate_states", False)
+        if not isinstance(enumerate_states, bool):
+            raise ValueError("enumerate_states must be true or false.")
         if input_format == "sdf":
-            allowed = {"structure_type", "input_format", "filename", "file_base64"}
+            allowed = {"structure_type", "input_format", "filename", "file_base64"} | enumeration_keys
             if set(payload) - allowed or not {"structure_type", "input_format", "file_base64"}.issubset(payload):
-                raise ValueError("SDF inspection accepts structure_type, input_format, optional filename, and file_base64.")
+                raise ValueError("SDF inspection accepts structure_type, input_format, filename, file_base64, and optional state-enumeration settings.")
             data = _decode_base64_field(payload["file_base64"], "file_base64")
-            return inspect_ligand_structure(
+            result = inspect_ligand_structure(
                 input_format="sdf", filename=filename, data=data
             )
-        if input_format == "smiles":
-            allowed = {"structure_type", "input_format", "filename", "smiles"}
+            state_data = data
+            state_smiles = None
+        elif input_format == "smiles":
+            allowed = {"structure_type", "input_format", "filename", "smiles"} | enumeration_keys
             if set(payload) - allowed or not {"structure_type", "input_format", "smiles"}.issubset(payload):
-                raise ValueError("SMILES inspection accepts structure_type, input_format, optional filename, and smiles.")
-            return inspect_ligand_structure(
+                raise ValueError("SMILES inspection accepts structure_type, input_format, filename, smiles, and optional state-enumeration settings.")
+            result = inspect_ligand_structure(
                 input_format="smiles", filename=filename, smiles=payload["smiles"]
             )
-        raise ValueError("Ligand inspection supports SDF and SMILES.")
+            state_data = None
+            state_smiles = payload["smiles"]
+        else:
+            raise ValueError("Ligand inspection supports SDF and SMILES.")
+
+        if enumerate_states:
+            ph_low = payload.get("ph_low", 7.4)
+            ph_high = payload.get("ph_high", ph_low)
+            if (
+                isinstance(ph_low, bool) or not isinstance(ph_low, (int, float))
+                or isinstance(ph_high, bool) or not isinstance(ph_high, (int, float))
+                or not 0 <= float(ph_low) <= float(ph_high) <= 14
+            ):
+                raise ValueError("pH range must satisfy 0 <= ph_low <= ph_high <= 14.")
+            max_candidates = payload.get("max_candidates", 12)
+            if isinstance(max_candidates, bool) or not isinstance(max_candidates, int) or not 1 <= max_candidates <= 24:
+                raise ValueError("max_candidates must be an integer between 1 and 24.")
+            from .guided_preparation import enumerate_ligand_states
+            states = enumerate_ligand_states(
+                data=state_data,
+                smiles=state_smiles,
+                input_format=input_format,
+                ph_low=float(ph_low),
+                ph_high=float(ph_high),
+                max_candidates=max_candidates,
+            )
+            result["chemical_state_candidates"] = states
+            result["assessment"]["tautomer_enumeration"] = "candidate_states_generated_user_selection_required"
+            result["warnings"] = [
+                warning for warning in result["warnings"]
+                if "pH-dependent state enumeration has not been run" not in warning
+            ]
+            result["warnings"].append(
+                "Alternative protomer/tautomer candidates were generated; none was selected automatically."
+            )
+        return result
 
     raise ValueError("structure_type must be 'receptor' or 'ligand'.")

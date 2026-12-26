@@ -34,6 +34,7 @@ from .preparation_jobs import (
 )
 from .p2rank import P2RankNotInstalledError, check_p2rank
 from .structure_inspection import inspect_structure_request, MAX_INSPECTION_BYTES
+from .guided_preparation import structure_tools_status
 from .pocket_jobs import (
     MAX_POCKET_INPUT_BYTES,
     MAX_LIGAND_REFERENCE_BYTES,
@@ -179,40 +180,108 @@ def _parse_job_request(
 
 
 def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
-    """Validate the small, explicit set of local structure-preparation inputs."""
+    """Validate guided receptor preparation and explicit ligand parameterization."""
     structure_type = payload.get("structure_type")
     input_format = payload.get("input_format")
     if structure_type not in {"receptor", "ligand"}:
         raise ValueError("structure_type must be 'receptor' or 'ligand'.")
 
     if structure_type == "receptor":
-        allowed = {"structure_type", "input_format", "file_base64", "parser"}
+        allowed = {
+            "structure_type", "input_format", "file_base64", "parser", "filename",
+            "model_number", "chain_ids", "altloc_policy", "keep_waters", "keep_ions",
+            "keep_other_heterogens", "remove_residues", "add_missing_heavy_atoms",
+            "repair_missing_residues", "replace_nonstandard_residues", "add_hydrogens",
+            "pH", "template_overrides",
+        }
         required = {"structure_type", "input_format", "file_base64"}
         if set(payload) - allowed or not required.issubset(payload):
-            raise ValueError("Receptor preparation accepts structure_type, input_format, file_base64, and optional parser.")
-        if input_format != "pdb":
-            raise ValueError("This preparation release accepts receptor PDB files only. mmCIF support is planned.")
+            raise ValueError("Guided receptor preparation request contains unsupported or missing fields.")
+        if input_format not in {"pdb", "cif", "mmcif"}:
+            raise ValueError("Guided receptor preparation supports PDB and mmCIF.")
         parser = payload.get("parser", "auto")
         if parser not in {"auto", "rdkit", "prody"}:
             raise ValueError("parser must be auto, rdkit, or prody.")
+        filename = payload.get("filename", "receptor.pdb" if input_format == "pdb" else "receptor.cif")
+        if not isinstance(filename, str) or not filename.strip() or len(filename) > 255:
+            raise ValueError("filename must contain 1 to 255 characters.")
+        model_number = payload.get("model_number")
+        if model_number is not None:
+            model_number = _integer(model_number, "model_number", 1, 10000)
+        chain_ids = payload.get("chain_ids")
+        if chain_ids is not None:
+            if (
+                not isinstance(chain_ids, list) or not chain_ids
+                or len(chain_ids) > 62
+                or not all(isinstance(chain, str) and len(chain) <= 4 for chain in chain_ids)
+                or len(set(chain_ids)) != len(chain_ids)
+            ):
+                raise ValueError("chain_ids must be a non-empty list of unique chain identifiers.")
+        altloc_policy = payload.get("altloc_policy")
+        if altloc_policy is not None and (
+            not isinstance(altloc_policy, str)
+            or (altloc_policy != "highest_occupancy" and len(altloc_policy) != 1)
+        ):
+            raise ValueError("altloc_policy must be highest_occupancy or one alternate-location identifier.")
+        defaults = {
+            "keep_waters": True,
+            "keep_ions": True,
+            "keep_other_heterogens": True,
+            "add_missing_heavy_atoms": True,
+            "repair_missing_residues": False,
+            "replace_nonstandard_residues": False,
+            "add_hydrogens": True,
+        }
+        options: dict[str, object] = {
+            "model_number": model_number,
+            "chain_ids": chain_ids,
+            "altloc_policy": altloc_policy,
+        }
+        for name, default in defaults.items():
+            value = payload.get(name, default)
+            if not isinstance(value, bool):
+                raise ValueError(f"{name} must be true or false.")
+            if name == "add_hydrogens" and value is not True:
+                raise ValueError("Guided receptor preparation always adds hydrogens at the selected pH.")
+            options[name] = True if name == "add_hydrogens" else value
+        remove_residues = payload.get("remove_residues", [])
+        if (
+            not isinstance(remove_residues, list) or len(remove_residues) > 1000
+            or not all(isinstance(item, str) and 0 < len(item) <= 128 for item in remove_residues)
+        ):
+            raise ValueError("remove_residues must be a list of residue identifiers.")
+        options["remove_residues"] = remove_residues
+        ph = _number(payload.get("pH", 7.4), "pH")
+        if not 0 <= ph <= 14:
+            raise ValueError("pH must be between 0 and 14.")
+        options["pH"] = ph
+        template_overrides = payload.get("template_overrides", "")
+        if not isinstance(template_overrides, str) or len(template_overrides) > 4096:
+            raise ValueError("template_overrides must be a string no longer than 4096 characters.")
+        options["template_overrides"] = template_overrides
         return {
             "structure_type": "receptor",
-            "input_format": "pdb",
+            "input_format": input_format,
+            "filename": filename,
             "data": _decode_file_field(
                 payload["file_base64"], "file_base64", MAX_PREPARATION_INPUT_BYTES
             ),
             "parser": parser,
+            "options": options,
         }
 
     if input_format == "sdf":
-        allowed = {"structure_type", "input_format", "file_base64", "seed", "optimize"}
+        allowed = {"structure_type", "input_format", "file_base64", "seed", "optimize", "charge_model"}
         required = {"structure_type", "input_format", "file_base64"}
         if set(payload) - allowed or not required.issubset(payload):
-            raise ValueError("SDF ligand preparation accepts structure_type, input_format, file_base64, and optional seed/optimize.")
+            raise ValueError("SDF ligand preparation accepts structure_type, input_format, file_base64, and optional seed/optimize/charge_model.")
         seed = _integer(payload.get("seed", 2026), "seed", 1, 2_147_483_647)
         optimize = payload.get("optimize", True)
+        charge_model = payload.get("charge_model", "gasteiger")
         if not isinstance(optimize, bool):
             raise ValueError("optimize must be true or false.")
+        if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
+            raise ValueError("charge_model must be gasteiger, nagl, espaloma, or zero.")
         return {
             "structure_type": "ligand",
             "input_format": "sdf",
@@ -221,23 +290,27 @@ def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
             ),
             "seed": seed,
             "optimize": optimize,
+            "charge_model": charge_model,
         }
 
     if input_format == "smiles":
-        allowed = {"structure_type", "input_format", "smiles", "name", "seed", "optimize"}
+        allowed = {"structure_type", "input_format", "smiles", "name", "seed", "optimize", "charge_model"}
         required = {"structure_type", "input_format", "smiles"}
         if set(payload) - allowed or not required.issubset(payload):
-            raise ValueError("SMILES preparation accepts structure_type, input_format, smiles, and optional name/seed/optimize.")
+            raise ValueError("SMILES preparation accepts structure_type, input_format, smiles, and optional name/seed/optimize/charge_model.")
         smiles = payload["smiles"]
         name = payload.get("name", "ligand")
         seed = _integer(payload.get("seed", 2026), "seed", 1, 2_147_483_647)
         optimize = payload.get("optimize", True)
+        charge_model = payload.get("charge_model", "gasteiger")
         if not isinstance(smiles, str) or not smiles.strip() or len(smiles) > 8192:
             raise ValueError("smiles must be a non-empty string of at most 8192 characters.")
         if not isinstance(name, str) or not name.strip() or len(name) > 100:
             raise ValueError("name must contain 1 to 100 characters.")
         if not isinstance(optimize, bool):
             raise ValueError("optimize must be true or false.")
+        if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
+            raise ValueError("charge_model must be gasteiger, nagl, espaloma, or zero.")
         return {
             "structure_type": "ligand",
             "input_format": "smiles",
@@ -245,11 +318,10 @@ def _parse_preparation_request(payload: dict[str, object]) -> dict[str, object]:
             "name": name,
             "seed": seed,
             "optimize": optimize,
+            "charge_model": charge_model,
         }
 
     raise ValueError("Ligand input_format must be 'sdf' or 'smiles'.")
-
-
 
 
 def _parse_pocket_request(payload: dict[str, object]) -> dict[str, object]:
@@ -528,7 +600,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "operations": [
                     "health", "pair", "capabilities", "submit_docking",
                     "job_status", "cancel_job", "download_artifact", "cleanup_job",
-                    "inspect_structure",
+                    "inspect_structure", "enumerate_ligand_states",
                     "prepare_receptor", "prepare_ligand", "preparation_status",
                     "download_preparation_artifact", "cleanup_preparation",
                     "predict_pockets", "pocket_prediction_status",
@@ -547,8 +619,19 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     "ligand_aware_margin": True,
                     "blind_docking": False,
                 },
+                "structure_tools": structure_tools_status(),
                 "preparation": {
-                    "receptor_formats": ["pdb"],
+                    "receptor_formats": ["pdb", "cif", "mmcif"],
+                    "guided_receptor_workflow": True,
+                    "requires_model_selection_for_ensembles": True,
+                    "component_retention_default": "preserve",
+                    "missing_heavy_atom_repair": True,
+                    "missing_loop_repair": True,
+                    "hydrogen_protonation": True,
+                    "meeko_template_overrides": True,
+                    "pdbqt_quality_control": True,
+                    "ligand_charge_models": ["gasteiger", "nagl", "espaloma", "zero"],
+                    "ligand_state_enumeration": True,
                     "ligand_file_formats": ["sdf"],
                     "ligand_text_formats": ["smiles"],
                     "maximum_input_bytes": MAX_PREPARATION_INPUT_BYTES,
@@ -557,7 +640,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                         "ligand": ["sdf", "smiles"],
                     },
                     "inspection_maximum_input_bytes": MAX_INSPECTION_BYTES,
-                    "pH_enumeration": False,
+                    "pH_enumeration": structure_tools_status()["ligand_state_enumeration_enabled"],
                     "pocket_prediction": False,
                 },
                 "resources": {
@@ -796,13 +879,18 @@ class _RequestHandler(BaseHTTPRequestHandler):
                         )
                     if request_data["structure_type"] == "receptor":
                         preparation = self.server.preparation_manager.submit_receptor(
-                            request_data["data"], parser=request_data["parser"]
+                            request_data["data"],
+                            input_format=request_data["input_format"],
+                            filename=request_data["filename"],
+                            options=request_data["options"],
+                            parser=request_data["parser"],
                         )
                     elif request_data["input_format"] == "sdf":
                         preparation = self.server.preparation_manager.submit_ligand_sdf(
                             request_data["data"],
                             seed=request_data["seed"],
                             optimize=request_data["optimize"],
+                            charge_model=request_data["charge_model"],
                         )
                     else:
                         preparation = self.server.preparation_manager.submit_ligand_smiles(
@@ -810,6 +898,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                             name=request_data["name"],
                             seed=request_data["seed"],
                             optimize=request_data["optimize"],
+                            charge_model=request_data["charge_model"],
                         )
             except PreparationBusyError as exc:
                 self._send_json(409, {"error": "preparation_busy", "message": str(exc)})

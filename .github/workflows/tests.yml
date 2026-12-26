@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install project and test tools
-        run: python -m pip install -e ".[test]"
+        run: python -m pip install -e ".[chemistry,test]"
       - name: Verify both command names
         run: |
           biotoolskit-dock --version
@@ -27,7 +27,7 @@ jobs:
       - name: Run core tests
         run: python -m pytest
 
-  chemistry-tests:
+  chemistry-and-structure-preparation-tests:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -36,12 +36,15 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install chemistry dependencies
-        run: python -m pip install -e ".[chemistry,test]"
-      - name: Run all tests including RDKit preparation tests
-        run: python -m pytest
+      - name: Install chemistry, repair and ligand-state dependencies
+        run: python -m pip install -e ".[chemistry,structure-preparation,test]"
+      - name: Verify structure tool imports
+        run: |
+          python -c "import openmm, pdbfixer, molscrub, rdkit, gemmi; print('OpenMM', openmm.__version__); print('PDBFixer', pdbfixer.__version__ if hasattr(pdbfixer, '__version__') else 'installed'); print('RDKit', rdkit.__version__); print('Gemmi', gemmi.__version__); print('MolScrub installed')"
+      - name: Run full tests including PDBFixer and MolScrub worker integration
+        run: python -m pytest -v
 
-  windows-inspection-tests:
+  windows-structure-preparation-tests:
     runs-on: windows-latest
     steps:
       - name: Check out source
@@ -50,8 +53,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install chemistry dependencies
-        run: python -m pip install -e ".[chemistry,test]"
-      - name: Run local structure-inspection tests
-        run: python -m pytest tests/test_structure_inspection.py tests/test_api.py -v
-
+      - name: Install chemistry, repair and ligand-state dependencies
+        run: python -m pip install -e ".[chemistry,structure-preparation,test]"
+      - name: Run full Windows test suite
+        run: python -m pytest -v

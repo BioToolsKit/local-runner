@@ -10,6 +10,7 @@ import importlib.metadata
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -221,6 +222,119 @@ def _validate_created_pdbqt(path: Path, label: str) -> None:
         )
 
 
+
+def _pdbqt_quality_control(
+    path: Path,
+    structure_type: str,
+    *,
+    expected_formal_charge: int | None = None,
+) -> dict[str, Any]:
+    """Validate PDBQT atom records, finite charges, atom types and ligand torsions."""
+    allowed_types = {
+        "C", "A", "N", "NA", "NS", "O", "OA", "OS", "S", "SA", "P",
+        "F", "Cl", "Br", "I", "H", "HD", "HS", "B", "Si", "Mg",
+        "Mn", "Zn", "Ca", "Fe", "Cu", "Co", "Ni", "Se", "W", "TZ",
+        "G0", "G1", "G2", "G3", "CG0", "CG1", "CG2", "CG3",
+    }
+    atom_count = 0
+    atom_types: set[str] = set()
+    invalid_types: list[str] = []
+    unrecognized_types: set[str] = set()
+    nonfinite_charges: list[int] = []
+    charge_sum = 0.0
+    branch_depth = 0
+    root_depth = 0
+    branch_errors: list[str] = []
+    torsdof_values: list[int] = []
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if line.startswith(("ATOM  ", "HETATM")):
+                fields = line.split()
+                atom_count += 1
+                if len(fields) < 2:
+                    invalid_types.append(f"line {line_number}: missing atom type/charge")
+                    continue
+                atom_type = fields[-1]
+                atom_types.add(atom_type)
+                if not atom_type or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,3}", atom_type):
+                    invalid_types.append(f"line {line_number}: malformed or missing AutoDock atom type")
+                elif atom_type not in allowed_types:
+                    # Preserve valid/custom Meeko extensions in the output.
+                    # An unfamiliar type is a compatibility warning, not a
+                    # reason to discard an otherwise valid PDBQT artifact.
+                    unrecognized_types.add(atom_type)
+                try:
+                    charge = float(fields[-2])
+                    if not math.isfinite(charge):
+                        nonfinite_charges.append(line_number)
+                    else:
+                        charge_sum += charge
+                except (ValueError, OverflowError):
+                    nonfinite_charges.append(line_number)
+            elif line.startswith("BRANCH"):
+                branch_depth += 1
+            elif line.startswith("ENDBRANCH"):
+                branch_depth -= 1
+                if branch_depth < 0:
+                    branch_errors.append(f"line {line_number}: ENDBRANCH without BRANCH")
+                    branch_depth = 0
+            elif line.startswith("ROOT"):
+                root_depth += 1
+            elif line.startswith("ENDROOT"):
+                root_depth -= 1
+                if root_depth < 0:
+                    branch_errors.append(f"line {line_number}: ENDROOT without ROOT")
+                    root_depth = 0
+            elif line.startswith("TORSDOF"):
+                fields = line.split()
+                if len(fields) >= 2:
+                    try:
+                        torsdof_values.append(int(fields[1]))
+                    except ValueError:
+                        branch_errors.append(f"line {line_number}: invalid TORSDOF value")
+
+    fatal_errors: list[str] = []
+    warnings: list[str] = []
+    if atom_count == 0:
+        fatal_errors.append("PDBQT contains no ATOM/HETATM records.")
+    if nonfinite_charges:
+        fatal_errors.append(
+            f"{len(nonfinite_charges)} atom record(s) contain missing or non-finite partial charges."
+        )
+    if invalid_types:
+        fatal_errors.append(
+            f"{len(invalid_types)} atom record(s) contain malformed or missing AutoDock atom types."
+        )
+    if unrecognized_types:
+        warnings.append(
+            "Unrecognized/custom AutoDock atom types were emitted and need downstream-engine compatibility review: "
+            + ", ".join(sorted(unrecognized_types))
+        )
+    if structure_type == "ligand":
+        if branch_depth != 0 or root_depth != 0 or branch_errors:
+            fatal_errors.append("Ligand PDBQT ROOT/BRANCH records are unbalanced.")
+        if len(torsdof_values) != 1 or (torsdof_values and torsdof_values[0] < 0):
+            fatal_errors.append("Ligand PDBQT must contain exactly one non-negative TORSDOF record.")
+    if expected_formal_charge is not None and abs(charge_sum - expected_formal_charge) > 0.15:
+        warnings.append(
+            "The sum of PDBQT partial charges differs from the RDKit formal charge; review the selected charge model."
+        )
+    return {
+        "status": "failed" if fatal_errors else ("passed_with_warnings" if warnings else "passed"),
+        "ready_for_user_review": not fatal_errors,
+        "atom_count": atom_count,
+        "atom_types": sorted(atom_types),
+        "unsupported_atom_types": invalid_types,
+        "unrecognized_atom_types": sorted(unrecognized_types),
+        "partial_charge_sum": round(charge_sum, 6),
+        "nonfinite_charge_lines": nonfinite_charges,
+        "torsdof": torsdof_values[0] if len(torsdof_values) == 1 else None,
+        "open_branch_count": branch_depth,
+        "branch_errors": branch_errors,
+        "fatal_errors": fatal_errors,
+        "warnings": warnings,
+    }
+
 def _write_report(
     report_file: Path,
     structure_type: str,
@@ -252,6 +366,7 @@ def prepare_receptor(
     meeko_binary: str | Path | None = None,
     timeout_seconds: int = 900,
     parser: str = "auto",
+    template_overrides: str | None = None,
 ) -> PreparationResult:
     """Prepare a rigid PDB receptor with Meeko.
 
@@ -261,6 +376,10 @@ def prepare_receptor(
     """
     if parser not in {"auto", "rdkit", "prody"}:
         raise InputValidationError("Receptor parser must be one of: auto, rdkit, prody.")
+    if template_overrides is not None and (
+        not isinstance(template_overrides, str) or len(template_overrides) > 4096
+    ):
+        raise InputValidationError("Receptor template overrides must be a string no longer than 4096 characters.")
 
     source = _validate_input_file(input_file, "Receptor", {".pdb"})
     with source.open("r", encoding="utf-8", errors="replace") as handle:
@@ -297,6 +416,8 @@ def prepare_receptor(
                 "--write_pdbqt", str(temporary_output),
                 "--write_json", str(temporary_metadata),
             ]
+            if template_overrides:
+                command.extend(["--set_template", template_overrides])
             try:
                 _run_meeko(
                     command,
@@ -363,6 +484,13 @@ def prepare_receptor(
             f"{details} Review {log_file}."
         ) from last_error
 
+    quality_control = _pdbqt_quality_control(output, "receptor")
+    if quality_control["fatal_errors"]:
+        raise PreparationExecutionError(
+            "Generated receptor PDBQT failed quality control: "
+            + "; ".join(quality_control["fatal_errors"])
+        )
+
     preparation_mode = (
         "Meeko --read_pdb (RDKit PDB parser)"
         if selected_parser == "rdkit"
@@ -380,6 +508,8 @@ def prepare_receptor(
                 for item in attempt_records
             ],
             "preparation_mode": preparation_mode,
+            "template_overrides": template_overrides,
+            "quality_control": quality_control,
             "notes": [
                 "No automatic binding-site prediction was performed.",
                 "Review waters, ions, cofactors, missing residues and alternate locations before docking.",
@@ -495,8 +625,11 @@ def prepare_ligand_from_sdf(
     optimize: bool = True,
     seed: int = 2026,
     max_iterations: int = 500,
+    charge_model: str = "gasteiger",
 ) -> PreparationResult:
     """Prepare exactly one molecule from SDF into a ligand PDBQT file."""
+    if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
+        raise InputValidationError("Ligand charge_model must be gasteiger, nagl, espaloma, or zero.")
     source = _validate_input_file(input_file, "Ligand", {".sdf"})
     output = _new_output_path(output_file, ".pdbqt")
     _ensure_auxiliary_paths_available([
@@ -525,6 +658,7 @@ def prepare_ligand_from_sdf(
         molecule, source, output, chem, meeko_binary, timeout_seconds,
         input_format="SDF", generated_3d=generated_3d,
         force_field=force_field, optimize=optimize, seed=seed,
+        charge_model=charge_model,
     )
 
 
@@ -538,8 +672,11 @@ def prepare_ligand_from_smiles(
     optimize: bool = True,
     seed: int = 2026,
     max_iterations: int = 500,
+    charge_model: str = "gasteiger",
 ) -> PreparationResult:
     """Generate a 3D ligand from SMILES and parameterize it using Meeko."""
+    if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
+        raise InputValidationError("Ligand charge_model must be gasteiger, nagl, espaloma, or zero.")
     if not smiles or not smiles.strip():
         raise InputValidationError("SMILES string cannot be empty.")
     if not name or not name.strip():
@@ -569,6 +706,7 @@ def prepare_ligand_from_smiles(
         input_format="SMILES", generated_3d=generated_3d,
         force_field=force_field, optimize=optimize, seed=seed,
         original_smiles=smiles.strip(),
+        charge_model=charge_model,
     )
 
 
@@ -586,6 +724,7 @@ def _run_ligand_meeko(
     optimize: bool,
     seed: int,
     original_smiles: str | None = None,
+    charge_model: str = "gasteiger",
 ) -> PreparationResult:
     meeko_binary_path = resolve_meeko_binary("ligand", meeko_binary)
     meeko_version = _get_meeko_version()
@@ -598,9 +737,19 @@ def _run_ligand_meeko(
         meeko_binary_path,
         "-i", str(normalized_sdf),
         "-o", str(output),
+        "--charge_model", charge_model,
     ]
     _run_meeko(command, log_file, timeout_seconds, "Meeko ligand preparation")
     _validate_created_pdbqt(output, "ligand")
+    quality_control = _pdbqt_quality_control(
+        output, "ligand",
+        expected_formal_charge=int(sum(atom.GetFormalCharge() for atom in molecule.GetAtoms())),
+    )
+    if quality_control["fatal_errors"]:
+        raise PreparationExecutionError(
+            "Generated ligand PDBQT failed quality control: "
+            + "; ".join(quality_control["fatal_errors"])
+        )
     _write_report(
         report_file, "ligand", source, output, log_file, None,
         meeko_version,
@@ -611,6 +760,8 @@ def _run_ligand_meeko(
             "explicit_hydrogens": True,
             "force_field_optimization": force_field if optimize else "not requested",
             "conformer_seed": seed,
+            "charge_model": charge_model,
+            "quality_control": quality_control,
             "notes": [
                 "No pH-based protonation or tautomer enumeration was performed.",
                 "Formal charges and stereochemistry were taken from the supplied molecular representation.",

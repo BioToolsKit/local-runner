@@ -123,6 +123,26 @@ def test_sdf_inspection_requires_exactly_one_valid_molecule(tmp_path: Path):
         )
 
 
+def test_sdf_inspection_accepts_a_single_sd_record_with_standard_delimiter(tmp_path: Path):
+    from rdkit import Chem
+
+    source = tmp_path / "single.sdf"
+    writer = Chem.SDWriter(str(source))
+    writer.write(Chem.MolFromSmiles("CCO"))
+    writer.close()
+    data = source.read_bytes()
+    assert data.rstrip().endswith(b"$$")
+
+    report = inspect_ligand_structure(
+        input_format="sdf",
+        filename=source.name,
+        data=data,
+    )
+    assert report["status"] == "inspected"
+    assert report["molecule_count"] == 1
+    assert report["molecular_formula"] == "C2H6O"
+
+
 def test_inspection_request_validates_and_decodes_protein_payload():
     payload = {
         "structure_type": "receptor",

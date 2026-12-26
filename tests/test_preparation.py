@@ -33,10 +33,11 @@ def write_meeko_output(command: list[str]) -> None:
         metadata.write_text(json.dumps({"test": True}), encoding="utf-8")
     else:
         pdbqt = Path(command[command.index("-o") + 1])
-    pdbqt.write_text(
-        "ATOM      1  C   LIG A   1       1.000   2.000   3.000  1.00  0.00     0.000 C\nEND\n",
-        encoding="utf-8",
-    )
+    if "--write_pdbqt" in command:
+        contents = "ATOM      1  C   REC A   1       1.000   2.000   3.000  1.00  0.00     0.000 C\nEND\n"
+    else:
+        contents = "ROOT\nATOM      1  C   LIG A   1       1.000   2.000   3.000  1.00  0.00     0.000 C\nENDROOT\nTORSDOF 0\nEND\n"
+    pdbqt.write_text(contents, encoding="utf-8")
 
 
 def successful_meeko(command, **kwargs):
@@ -63,6 +64,7 @@ def test_prepare_receptor_pdb_creates_pdbqt_json_and_report(tmp_path: Path):
     report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
     assert report["status"] == "completed"
     assert report["input_format"] == "PDB"
+    assert report["quality_control"]["status"] == "passed"
     command = mocked.call_args.args[0]
     assert "--read_pdb" in command
     assert "--write_pdbqt" in command
@@ -151,6 +153,8 @@ def test_prepare_smiles_generates_3d_explicit_hydrogen_sdf_then_pdbqt(tmp_path: 
     assert report["generated_3d_coordinates"] is True
     assert report["explicit_hydrogens"] is True
     assert report["conformer_seed"] == 77
+    assert report["charge_model"] == "gasteiger"
+    assert report["quality_control"]["status"] == "passed"
 
     normalized = output.with_name(output.stem + ".normalized.sdf")
     molecule = next(iter(Chem.SDMolSupplier(str(normalized), removeHs=False)))
@@ -186,6 +190,37 @@ def test_prepare_2d_sdf_generates_3d_coordinates(tmp_path: Path):
     assert prepared is not None
     assert prepared.GetConformer().Is3D()
     assert any(atom.GetAtomicNum() == 1 for atom in prepared.GetAtoms())
+
+
+def test_receptor_template_overrides_are_passed_to_meeko(tmp_path: Path):
+    receptor = tmp_path / "receptor.pdb"
+    receptor.write_text(
+        "ATOM      1  CA  HIS A  17       1.000   2.000   3.000  1.00 20.00           C\nEND\n",
+        encoding="utf-8",
+    )
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_receptor.py")
+    with patch("biotoolskit_runner.preparation.subprocess.run", side_effect=successful_meeko) as mocked:
+        result = prepare_receptor(
+            receptor, tmp_path / "prepared.pdbqt",
+            meeko_binary=meeko, template_overrides="A:17=HID",
+        )
+    command = mocked.call_args.args[0]
+    assert command[command.index("--set_template") + 1] == "A:17=HID"
+    report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
+    assert report["template_overrides"] == "A:17=HID"
+
+
+def test_ligand_charge_model_is_explicit_and_reported(tmp_path: Path):
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_ligand.py")
+    with patch("biotoolskit_runner.preparation.subprocess.run", side_effect=successful_meeko) as mocked:
+        result = prepare_ligand_from_smiles(
+            "CCO", tmp_path / "ethanol.pdbqt",
+            meeko_binary=meeko, charge_model="nagl",
+        )
+    command = mocked.call_args.args[0]
+    assert command[command.index("--charge_model") + 1] == "nagl"
+    report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
+    assert report["charge_model"] == "nagl"
 
 
 def test_invalid_smiles_is_rejected_before_meeko(tmp_path: Path):
