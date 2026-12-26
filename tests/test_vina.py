@@ -125,7 +125,7 @@ def test_successful_vina_run_creates_outputs_and_report(tmp_path: Path):
     assert "mode 2; affinity -9.10 kcal/mol" in complex_text
     assert "LIG" in complex_text
     assert "  4.000   5.000   6.000" in complex_text
-    assert "  1.000   2.000   3.000" not in complex_text
+    assert "  1.000   2.000   3.000" in complex_text  # prepared receptor coordinates are retained
     assert complex_text.count("HETATM") == 1
     assert Path(result.vina_log).is_file()
     assert "AutoDock Vina output" in Path(result.vina_log).read_text(encoding="utf-8")
