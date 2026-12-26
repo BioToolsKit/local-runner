@@ -464,7 +464,7 @@ executable paths, or arbitrary filesystem paths.
 - [x] Ligand SDF, MOL2 and isolated PDB preparation with RDKit + Meeko
 - [x] SMILES-to-3D ligand generation with RDKit + Meeko
 - [x] Reports and logs for preparation and docking
-- [x] Dock 0.7.1: authenticated non-destructive inspection and guided preparation workflow
+- [x] Dock 0.7.2: authenticated non-destructive inspection, guided preparation and shared docking-box validation
 - [x] Core and chemistry CI tests
 - [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
 - [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
@@ -472,6 +472,7 @@ executable paths, or arbitrary filesystem paths.
 - [x] Authenticated local docking job API with isolated job directories
 - [x] Job status, cancellation, artifact download and cleanup endpoints
 - [x] Website pairing and connection UI
+- [x] Website docking browser regression checks for bounds, confirmation and valid job submission
 - [x] Website docking-job submission, progress, cancellation, results and cleanup UI
 - [x] Browser-level Dock page regression tests (Playwright)
 - [x] Website docking-job submission form
@@ -643,3 +644,13 @@ Modern Chrome may prompt for Loopback Network Access when an HTTPS website
 connects to \`127.0.0.1\`. That browser permission is separate from BioToolsKit
 pairing. The website must initiate the connection from a user gesture and
 handle permission denial or unsupported browser APIs gracefully.
+
+
+## Dock 0.7.2 docking-box validation
+
+The local Vina settings validator now applies the same search-box constraints to
+CLI and API jobs: each center coordinate must be between -1000 and 1000 Å, and
+each box dimension must be between 1 and 50 Å. The website begins with blank
+center/dimension fields and requires the user to confirm the reviewed box.
+Changing any box field clears the confirmation. P2Rank suggestions populate the
+same fields and still require user review before docking.
