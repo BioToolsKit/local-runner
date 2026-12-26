@@ -249,9 +249,9 @@ References: [P2Rank releases](https://github.com/rdk/p2rank/releases),
 [P2Rank user guide](https://github.com/rdk/p2rank/blob/develop/documentation/user-guide.md),
 [P2Rank docking-box guidance](https://github.com/rdk/p2rank/blob/develop/documentation/docking.md).
 
-## Local structure-preparation API (0.4.4)
+## Local structure-preparation API (current Dock 0.5.2; introduced in 0.4.4)
 
-BioToolsKit Dock 0.4.4 exposes local asynchronous preparation operations through
+BioToolsKit Dock 0.5.2 exposes local asynchronous preparation operations through
 the same paired loopback API used by docking:
 
 - `POST /v1/preparations` accepts a receptor PDB, a single-molecule SDF, or a
@@ -268,10 +268,12 @@ One preparation or docking task may run at a time. Receptor preparation in
 this release accepts PDB only and uses the existing Meeko parser path; ligand
 preparation accepts one SDF molecule or SMILES and generates 3D coordinates,
 adds explicit hydrogens, optionally optimizes with MMFF94s/UFF, then calls
-Meeko for PDBQT parameterization. The API does not yet perform pH-based
-protonation/tautomer enumeration, PDB/mmCIF repair, water/cofactor selection,
-P2Rank pocket prediction or blind docking. Those remain separate milestones.
-Preparation files are stored locally under the BioToolsKit jobs directory.
+Meeko for PDBQT parameterization. The current preparation API does not yet provide guided pH-based
+protonation/tautomer selection, missing-heavy-atom/loop repair, user-reviewed
+chain/alternate-location/water/ion/cofactor selection, or a complete
+pre-docking quality-control gate. Local P2Rank 2.5.1 pocket prediction is a
+separate optional capability in Dock 0.5.2. Preparation files are stored
+locally under the BioToolsKit jobs directory.
 
 ## Prepare a receptor
 
@@ -440,6 +442,7 @@ executable paths, or arbitrary filesystem paths.
 - [x] Ligand SDF preparation with RDKit + Meeko
 - [x] SMILES-to-3D ligand generation with RDKit + Meeko
 - [x] Reports and logs for preparation and docking
+- [x] Dock 0.6 development: authenticated non-destructive protein/ligand structure inspection API
 - [x] Core and chemistry CI tests
 - [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
 - [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
@@ -495,11 +498,87 @@ Current endpoints:
 - GET /v1/health — service readiness and pairing state.
 - POST /v1/pair — exchange the terminal pairing code for a session token.
 - GET /v1/capabilities — authenticated API stage and enabled operations.
+- POST /v1/structures/inspect — non-destructive local inspection of receptor PDB/mmCIF or ligand SDF/SMILES input; returns an inventory and warnings without changing the structure.
 - POST /v1/jobs — submit a local docking job using base64-encoded PDBQT file contents and validated settings.
 - GET /v1/jobs/{job_id} — retrieve job state, affinity rows and available artifact names.
 - POST /v1/jobs/{job_id}/cancel — cancel a queued or running job and terminate its Vina process.
 - GET /v1/jobs/{job_id}/files/{filename} — download an allowlisted artifact after the job reaches a terminal state.
 - POST /v1/jobs/{job_id}/cleanup — delete a completed, failed or cancelled job folder.
+
+### Dock 0.6 development: guided structure preparation
+
+Dock 0.6 expands structure inspection into a single reviewable preparation
+workflow. The original upload is never modified. Every cleanup decision and
+repair action is written to a separate audit report.
+
+On Windows, run the optional structure-tools installer once from the cloned
+repository:
+
+    setup_structure_preparation.bat
+
+On Linux/macOS:
+
+    bash ./setup_structure_preparation.sh
+
+The installers create a separate worker environment and install the pinned
+PDBFixer, OpenMM and MolScrub dependencies alongside the existing chemistry
+dependencies. They do not replace or modify the primary Dock environment.
+Restart BioToolsKit Dock after installation. The authenticated capabilities
+response reports whether the optional worker is available.
+
+**Receptor workflow**
+1. Inspect a PDB or mmCIF file and inventory models, chains, alternate
+   locations, waters, ions, bound ligands/cofactors, modified residues and
+   reference-sequence gaps where sequence metadata exists.
+2. Select the coordinate model and chain set. Alternate locations require an
+   explicit policy. Waters, ions and other heterogens are retained by default;
+   users can choose to remove a component category or selected residue.
+3. Review PDBFixer's missing-residue, missing-heavy-atom, terminal-atom and
+   nonstandard-residue proposals. Missing-loop construction is off by default
+   because it generates modeled coordinates rather than experimental data.
+4. Choose whether to repair missing heavy atoms, rebuild sequence gaps, apply
+   suggested nonstandard-residue substitutions, add hydrogens, and the pH used
+   for hydrogen placement. Hydrogens are added with PDBFixer/OpenMM and their positions are relaxed using
+   an OpenMM restrained minimization that keeps heavy-atom coordinates close to
+   the selected repaired structure. This is a standard residue pKa-based
+   preparation, not a constant-pH simulation.
+5. Retained non-protein heterogens are restored after protein repair. Meeko
+   prepares the selected receptor, accepts explicit residue-template overrides,
+   and emits its parameterization metadata.
+6. The final outputs include cleaned_receptor.pdb, prepared_receptor.pdbqt,
+   receptor_cleaning_report.json, receptor_repair.json, Meeko metadata, a
+   preparation report and a log. PDBQT QC checks atom records, finite partial
+   charges, AutoDock atom types, and the ligand torsion tree where applicable.
+   Outputs remain local and separate from the original input.
+
+A structure containing multiple coordinate models must have one model
+selected for ordinary single-receptor docking. Users who want ensemble docking
+must prepare and dock each model independently. Retained ligands, metals,
+waters and other cofactors are not guaranteed to be supported as Meeko receptor
+templates; review Meeko diagnostics and explicitly remove or resolve unsupported
+components rather than assuming they were silently handled.
+
+**Ligand workflow**
+
+Ligand inspection checks SDF/SMILES validity, fragments, formal charge,
+stereochemistry and 3D coordinates. Optional MolScrub state enumeration creates
+separate pH-dependent protomer/tautomer candidates. No candidate is selected
+automatically. The user reviews and chooses a candidate, then RDKit prepares
+hydrogens and 3D geometry and Meeko generates PDBQT using a selected charge
+model. The output report records the charge model and PDBQT validation results.
+RDKit also enumerates unassigned stereocentres into explicit stereoisomer
+candidates alongside the protomer/tautomer microstates. No chemical or
+stereochemical candidate is selected automatically.
+
+The default ligand charge model is Gasteiger. NAGL, Espaloma and zero-charge
+modes are exposed by Meeko but may require their own installed optional
+dependencies. A charge-model choice is not a substitute for chemical-state
+review.
+
+The runner still accepts prepared PDBQT only for the Vina docking-job endpoint.
+Preparation output is explicitly transferred to Step 03 only after the user
+selects Add to Step 03. The complete guided workflow is development-branch
+functionality and is not part of the stable Dock 0.5.2 release.
 
 ### Job input contract and limits
 
@@ -530,10 +609,12 @@ but their in-memory status records are lost; remove those old folders manually
 from the BioToolsKit jobs directory. Do not restart the runner while a job is
 running.
 
-This API milestone does not yet include a website form for receptor/ligand
-uploads, PDB/SDF preparation, binding-site discovery, or docking-box
-generation. Users must prepare PDBQT files and select a scientifically
-justified Vina box before submitting a job.
+The docking-job submission endpoint still consumes prepared receptor and
+ligand PDBQT files and a user-reviewed Vina search box. The Molecular Docking
+Studio website exposes the guided structure-preparation workflow on its matching
+Dock 0.6 development PR, including optional P2Rank pocket discovery. This
+functionality is not part of stable Dock 0.5.2 until the development PRs are
+reviewed, tested and released.
 
 Modern Chrome may prompt for Loopback Network Access when an HTTPS website
 connects to \`127.0.0.1\`. That browser permission is separate from BioToolsKit

@@ -465,9 +465,13 @@ def test_capabilities_advertise_supported_preparation_formats(api_server):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert status == 200
+    assert "inspect_structure" in payload["operations"]
+    assert "enumerate_ligand_states" in payload["operations"]
     assert "prepare_receptor" in payload["operations"]
     assert "prepare_ligand" in payload["operations"]
-    assert payload["preparation"]["receptor_formats"] == ["pdb"]
+    assert payload["preparation"]["inspection_formats"]["receptor"] == ["pdb", "cif", "mmcif"]
+    assert payload["preparation"]["inspection_formats"]["ligand"] == ["sdf", "smiles"]
+    assert payload["preparation"]["receptor_formats"] == ["pdb", "cif", "mmcif"]
     assert payload["preparation"]["ligand_file_formats"] == ["sdf"]
     assert payload["preparation"]["ligand_text_formats"] == ["smiles"]
     assert payload["preparation"]["pocket_prediction"] is False
@@ -478,12 +482,12 @@ def test_preparation_api_rejects_unsupported_formats_and_extra_fields(api_server
     headers = {"Authorization": f"Bearer {token}"}
     body = {
         "structure_type": "receptor",
-        "input_format": "mmcif",
+        "input_format": "xyz",
         "file_base64": base64.b64encode(b"data").decode("ascii"),
     }
     status, payload, _ = request(api_server, "POST", "/v1/preparations", body=body, headers=headers)
     assert status == 400
-    assert "PDB files only" in payload["message"]
+    assert "PDB and mmCIF" in payload["message"]
 
     body = {
         "structure_type": "receptor",
@@ -504,18 +508,25 @@ def test_receptor_preparation_api_job_download_and_cleanup(api_server):
         b"END\\n"
     )
 
-    def fake_prepare_receptor(input_file, output_file, **kwargs):
-        output = Path(output_file)
-        output.write_text("ATOM receptor\\nEND\\n", encoding="utf-8")
+    def fake_prepare_receptor(data, filename, input_format, output_directory, options, meeko_parser):
+        output_dir = Path(output_directory)
+        output = output_dir / "prepared_receptor.pdbqt"
+        cleaned = output_dir / "cleaned_receptor.pdb"
         report = output.with_suffix(".prepare.json")
         log = output.with_suffix(".prepare.log")
         metadata = output.with_name(output.stem + ".meeko.json")
+        cleaning_report = output_dir / "receptor_cleaning_report.json"
+        repair_report = output_dir / "receptor_repair.json"
+        output.write_text("ATOM receptor\nEND\n", encoding="utf-8")
+        cleaned.write_text("ATOM cleaned\nEND\n", encoding="utf-8")
         report.write_text('{"status":"completed"}', encoding="utf-8")
         log.write_text("mock receptor preparation", encoding="utf-8")
         metadata.write_text('{"test":true}', encoding="utf-8")
+        cleaning_report.write_text('{"status":"cleaned"}', encoding="utf-8")
+        repair_report.write_text('{"status":"repaired"}', encoding="utf-8")
         return SimpleNamespace(
             structure_type="receptor",
-            input_file=str(input_file),
+            input_file=str(cleaned),
             output_file=str(output),
             log_file=str(log),
             report_file=str(report),
@@ -530,7 +541,7 @@ def test_receptor_preparation_api_job_download_and_cleanup(api_server):
         "file_base64": base64.b64encode(pdb_bytes).decode("ascii"),
         "parser": "auto",
     }
-    with patch("biotoolskit_runner.preparation_jobs.prepare_receptor", side_effect=fake_prepare_receptor):
+    with patch("biotoolskit_runner.preparation_jobs.prepare_guided_receptor", side_effect=fake_prepare_receptor):
         status, payload, _ = request(
             api_server, "POST", "/v1/preparations", body=body, headers=headers
         )
@@ -564,7 +575,7 @@ def test_receptor_preparation_api_job_download_and_cleanup(api_server):
     content = response.read()
     connection.close()
     assert response.status == 200
-    assert content == b"ATOM receptor\\nEND\\n"
+    assert content.replace(b"\r\n", b"\n") == b"ATOM receptor\nEND\n"
 
     status, cleaned, _ = request(
         api_server,
@@ -767,3 +778,86 @@ def test_pocket_prediction_api_runs_locally_returns_boxes_and_cleans_up(api_serv
     )
     assert status == 200
     assert cleaned == {"pocket_prediction_id": pocket_id, "deleted": True}
+
+
+def test_structure_inspection_endpoint_requires_pairing(api_server):
+    body = {
+        "structure_type": "ligand",
+        "input_format": "smiles",
+        "smiles": "CCO",
+    }
+    status, payload, _ = request(api_server, "POST", "/v1/structures/inspect", body=body)
+    assert status == 401
+    assert payload["error"] == "pairing_required"
+
+
+def test_structure_inspection_endpoint_inspects_ligand_smiles_locally(api_server):
+    pytest.importorskip("rdkit")
+    token = _pair_token(api_server)
+    status, payload, _ = request(
+        api_server,
+        "POST",
+        "/v1/structures/inspect",
+        body={
+            "structure_type": "ligand",
+            "input_format": "smiles",
+            "filename": "ethanol",
+            "smiles": "CCO",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 200
+    inspection = payload["inspection"]
+    assert inspection["structure_type"] == "ligand"
+    assert inspection["molecular_formula"] == "C2H6O"
+    assert inspection["heavy_atom_count"] == 3
+    assert inspection["assessment"]["structure_modified"] is False
+
+
+def test_structure_inspection_endpoint_inspects_original_pdb_without_modifying_it(api_server):
+    pytest.importorskip("gemmi")
+    token = _pair_token(api_server)
+    pdb = (
+        "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N  \n"
+        "ATOM      2  CA  ALA A   1       1.000   0.000   0.000  1.00 20.00           C  \n"
+        "ATOM      3  C   ALA A   1       2.000   0.000   0.000  1.00 20.00           C  \n"
+        "ATOM      4  O   ALA A   1       3.000   0.000   0.000  1.00 20.00           O  \n"
+        "TER\nEND\n"
+    ).encode("ascii")
+    status, payload, _ = request(
+        api_server,
+        "POST",
+        "/v1/structures/inspect",
+        body={
+            "structure_type": "receptor",
+            "input_format": "pdb",
+            "filename": "receptor.pdb",
+            "file_base64": base64.b64encode(pdb).decode("ascii"),
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 200
+    inspection = payload["inspection"]
+    assert inspection["structure_type"] == "receptor"
+    assert inspection["input_format"] == "pdb"
+    assert inspection["filename"] == "receptor.pdb"
+    assert inspection["summary"]["polymer_residue_count"] == 1
+    assert inspection["assessment"]["structure_modified"] is False
+
+
+def test_structure_inspection_endpoint_rejects_extra_fields(api_server):
+    token = _pair_token(api_server)
+    status, payload, _ = request(
+        api_server,
+        "POST",
+        "/v1/structures/inspect",
+        body={
+            "structure_type": "ligand",
+            "input_format": "smiles",
+            "smiles": "CCO",
+            "local_path": "C:/should/not/be/accepted.sdf",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 400
+    assert payload["error"] == "invalid_structure_inspection_request"

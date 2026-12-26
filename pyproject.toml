@@ -32,6 +32,11 @@ chemistry = [
   "gemmi>=0.6.7",
   "tqdm>=4.66",
 ]
+structure-preparation = [
+  "openmm==8.6.1",
+  "pdbfixer==1.12.0",
+  "molscrub==0.3.2",
+]
 test = ["pytest>=8.0"]
 
 [project.scripts]
