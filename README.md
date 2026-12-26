@@ -19,12 +19,12 @@ existing scripts. The GitHub repository path remains
 | Ligand MOL2 (one molecule) | RDKit reads Tripos atom/bond types, normalizes to SDF and prepares with Meeko | Ligand PDBQT |
 | Ligand PDB (one isolated residue) | RDKit reads coordinates and CONECT/proximity bonds, normalizes to SDF and prepares with Meeko | Ligand PDBQT |
 | Ligand SMILES | RDKit creates a molecule, adds hydrogens, generates a 3D conformer and optionally minimizes; Meeko parameterizes | Ligand PDBQT |
-| Receptor + ligand PDBQT | AutoDock Vina | Docked poses, logs, affinity table and JSON report |
+| Receptor + ligand PDBQT | AutoDock Vina | Multi-model docked_poses.pdb, best-affinity receptor–ligand complex PDB, raw poses PDBQT and logs |
 
 ## Important scientific limitations
 
 - The standalone CLI preserves the supplied molecular representation and does
-  not silently choose pH-dependent protomers or tautomers. The Dock 0.6.0 guided
+  not silently choose pH-dependent protomers or tautomers. The Dock 0.7.1 guided
   web workflow can optionally enumerate candidate states for explicit user
   selection; verify the selected state before docking.
 - Receptor preparation does not automatically decide whether waters, ions,
@@ -255,9 +255,9 @@ References: [P2Rank releases](https://github.com/rdk/p2rank/releases),
 [P2Rank user guide](https://github.com/rdk/p2rank/blob/develop/documentation/user-guide.md),
 [P2Rank docking-box guidance](https://github.com/rdk/p2rank/blob/develop/documentation/docking.md).
 
-## Local structure-preparation API (Dock 0.6.0; introduced in 0.4.4)
+## Local structure-preparation API (Dock 0.7.1; introduced in 0.4.4)
 
-BioToolsKit Dock 0.6.0 exposes local asynchronous preparation operations through
+BioToolsKit Dock 0.7.1 exposes local asynchronous preparation operations through
 the same paired loopback API used by docking:
 
 - `POST /v1/preparations` accepts a receptor PDB, a single-molecule SDF/MOL2,
@@ -277,7 +277,7 @@ workflow can inspect PDB/mmCIF structures before reviewed receptor conversion.
 Ligand preparation accepts one SDF or MOL2 molecule, an isolated single-residue
 PDB ligand, or SMILES; it generates 3D coordinates when needed, adds explicit
 hydrogens, optionally optimizes with MMFF94s/UFF, then calls Meeko for PDBQT
-parameterization. The Dock 0.6.0 guided web workflow provides non-destructive
+parameterization. The Dock 0.7.1 guided web workflow provides non-destructive
 structure inspection, user-reviewed receptor model/chain/component choices,
 PDBFixer/OpenMM repair assessment, hydrogen placement at a selected pH,
 optional ligand-state enumeration and PDBQT diagnostics. Local P2Rank 2.5.1
@@ -381,15 +381,21 @@ biotoolskit-dock dock \
   --num-modes 9
 ```
 
-Each job uses a new directory under `biotoolskit_runs/` by default. It contains
-the docked PDBQT poses, Vina log, runner log and `run.json` report.
+Each job uses a new directory under `biotoolskit_runs/` by default. Successful
+docking produces `docked_poses.pdbqt`, a multi-model `docked_poses.pdb`, and
+`best_affinity_complex.pdb` (the prepared receptor plus the ligand pose with
+the lowest Vina affinity score). Vina and runner logs are also retained locally.
+The structured `run.json` report is kept for diagnostics but is not exposed as
+a downloadable artifact.
 
 ## Output and diagnostics
 
 Preparation writes a `.prepare.log` and a `.prepare.json` report. Docking
-writes `runner.log`, `vina.log` and `run.json`. Non-zero process exit codes,
-missing outputs and timeouts are reported as errors. Existing output files are
-not overwritten.
+writes all-pose PDB/PDBQT files, the best-affinity receptor–ligand complex PDB,
+`runner.log`, `vina.log` and a private `run.json` report. Only the pose PDB,
+pose PDBQT, complex PDB and diagnostic logs are downloadable through the local
+job API. Non-zero process exit codes, missing outputs and timeouts are reported
+as errors. Existing output files are not overwritten.
 
 ## Development and tests
 
@@ -454,7 +460,7 @@ executable paths, or arbitrary filesystem paths.
 - [x] Ligand SDF, MOL2 and isolated PDB preparation with RDKit + Meeko
 - [x] SMILES-to-3D ligand generation with RDKit + Meeko
 - [x] Reports and logs for preparation and docking
-- [x] Dock 0.6.0: authenticated non-destructive inspection and guided preparation workflow
+- [x] Dock 0.7.1: authenticated non-destructive inspection and guided preparation workflow
 - [x] Core and chemistry CI tests
 - [x] Manual 1IEP–imatinib end-to-end redocking and crystallographic pose recovery
 - [x] Opt-in 1IEP–imatinib redocking integration test with symmetry-corrected RMSD
@@ -517,9 +523,9 @@ Current endpoints:
 - GET /v1/jobs/{job_id}/files/{filename} — download an allowlisted artifact after the job reaches a terminal state.
 - POST /v1/jobs/{job_id}/cleanup — delete a completed, failed or cancelled job folder.
 
-### Dock 0.6.0: guided structure preparation
+### Dock 0.7.1: guided structure preparation
 
-Dock 0.6 expands structure inspection into a single reviewable preparation
+Dock 0.7.1 expands structure inspection into a single reviewable preparation
 workflow. The original upload is never modified. Every cleanup decision and
 repair action is written to a separate audit report.
 
@@ -591,7 +597,7 @@ review.
 The runner still accepts prepared PDBQT only for the Vina docking-job endpoint.
 Preparation output is explicitly transferred to Step 03 only after the user
 selects Add to Step 03. The complete guided workflow is included in the
-BioToolsKit Dock 0.6.0 release.
+BioToolsKit Dock 0.7.1 release.
 
 ### Job input contract and limits
 
@@ -625,7 +631,7 @@ running.
 The docking-job submission endpoint still consumes prepared receptor and
 ligand PDBQT files and a user-reviewed Vina search box. The Molecular Docking
 Studio website exposes the guided structure-preparation workflow included in
-Dock 0.6.0, alongside optional P2Rank pocket discovery.
+Dock 0.7.1, alongside optional P2Rank pocket discovery.
 
 Modern Chrome may prompt for Loopback Network Access when an HTTPS website
 connects to \`127.0.0.1\`. That browser permission is separate from BioToolsKit

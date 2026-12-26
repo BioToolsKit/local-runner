@@ -23,7 +23,13 @@ MAX_RECEPTOR_BYTES = 8 * 1024 * 1024
 MAX_LIGAND_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_INPUT_BYTES = 12 * 1024 * 1024
 MAX_JOB_TIMEOUT_SECONDS = 3600
-_ALLOWED_ARTIFACTS = {"docked_poses.pdbqt", "vina.log", "runner.log", "run.json"}
+_ALLOWED_ARTIFACTS = {
+    "docked_poses.pdb",
+    "docked_poses.pdbqt",
+    "best_affinity_complex.pdb",
+    "vina.log",
+    "runner.log",
+}
 _JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 

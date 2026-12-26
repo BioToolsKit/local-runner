@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.1
+
+- Require an explicit coordinate-model selection in guided receptor preparation;
+  model 1 is no longer selected automatically.
+- Export docked Vina poses as a multi-model PDB and create a best-affinity
+  protein–ligand complex PDB by combining the prepared receptor with the matching
+  ligand pose.
+- Keep the structured run report in the local job directory for diagnostics,
+  but remove it from the downloadable job artifacts.
+
 ## 0.6.0
 
 - Release the guided receptor-preparation workflow with non-destructive PDB/mmCIF
