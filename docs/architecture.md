@@ -1,4 +1,4 @@
-# Local Runner architecture
+# BioToolsKit Dock architecture
 
 ## Current milestone (v0.3.0)
 
