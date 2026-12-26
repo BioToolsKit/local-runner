@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -100,6 +102,17 @@ def test_altlocs_require_an_explicit_policy():
             keep_waters=True, keep_ions=True, keep_compounds=True,
             remove_residues=[],
         )
+
+
+def test_structure_tools_status_avoids_subprocess_for_current_interpreter(monkeypatch):
+    from biotoolskit_runner import guided_preparation
+
+    monkeypatch.setattr(guided_preparation, "_worker_python", lambda: sys.executable)
+    with patch("biotoolskit_runner.guided_preparation.subprocess.run") as run:
+        status = structure_tools_status()
+
+    run.assert_not_called()
+    assert status["worker_python"] == sys.executable
 
 
 def test_receptor_repair_preview_reports_missing_optional_tools_without_mutating_input():

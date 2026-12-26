@@ -71,13 +71,26 @@ def structure_tools_status() -> dict[str, Any]:
     worker = _worker_python()
     versions: dict[str, str] = {}
     if worker is not None:
-        probe = "import importlib.metadata as m, json; names=('pdbfixer','openmm','molscrub','rdkit','gemmi'); out={}; [out.__setitem__(n,m.version(n)) for n in names if m.packages_distributions().get(n)]; print(json.dumps(out))"
-        try:
-            completed = subprocess.run([worker, "-c", probe], capture_output=True, text=True, check=False, timeout=15, shell=False)
-            if completed.returncode == 0:
-                versions = json.loads(completed.stdout.strip() or "{}")
-        except (OSError, subprocess.TimeoutExpired, ValueError):
-            versions = {}
+        current_interpreter = Path(worker).resolve() == Path(sys.executable).resolve()
+        if current_interpreter:
+            # The optional tools are installed in the API environment itself.
+            # Read distribution metadata in-process instead of starting Python again.
+            names = ("pdbfixer", "openmm", "molscrub", "rdkit", "gemmi")
+            versions = {
+                name: version
+                for name in names
+                if (version := _version(name)) is not None
+            }
+        else:
+            # A separately configured worker environment must be queried using
+            # that interpreter so reported capabilities match the actual worker.
+            probe = "import importlib.metadata as m, json; names=('pdbfixer','openmm','molscrub','rdkit','gemmi'); out={}; [out.__setitem__(n,m.version(n)) for n in names if m.packages_distributions().get(n)]; print(json.dumps(out))"
+            try:
+                completed = subprocess.run([worker, "-c", probe], capture_output=True, text=True, check=False, timeout=15, shell=False)
+                if completed.returncode == 0:
+                    versions = json.loads(completed.stdout.strip() or "{}")
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                versions = {}
     receptor_enabled = bool(worker and versions.get("pdbfixer") and versions.get("openmm") and versions.get("gemmi"))
     ligand_enabled = bool(worker and versions.get("molscrub") and versions.get("rdkit"))
     return {
