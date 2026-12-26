@@ -14,12 +14,22 @@ from biotoolskit_runner.errors import (
     DockingExecutionError,
     InputValidationError,
 )
-from biotoolskit_runner.vina import DockingSettings, _validate_settings, parse_affinities, run_vina
+from biotoolskit_runner.vina import (
+    DockingSettings,
+    _validate_docking_box_against_receptor,
+    _validate_settings,
+    parse_affinities,
+    run_vina,
+)
 
 
-def write_pdbqt(path: Path, atom_name: str = "C") -> Path:
+def write_pdbqt(
+    path: Path, atom_name: str = "C",
+    x: float = 1.0, y: float = 2.0, z: float = 3.0,
+) -> Path:
     path.write_text(
-        f"ATOM      1 {atom_name:<4} LIG A   1       1.000   2.000   3.000  1.00  0.00     0.000 C\nEND\n",
+        f"ATOM      1 {atom_name:<4} LIG A   1    "
+        f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00     0.000 C\nEND\n",
         encoding="utf-8",
     )
     return path
@@ -93,28 +103,47 @@ def test_rejects_zero_box_dimension(tmp_path: Path):
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
-        ({"center_x": 1000.01}, "center coordinates must be between -1000 and 1000"),
-        ({"center_y": -1000.01}, "center coordinates must be between -1000 and 1000"),
         ({"size_x": 0.5}, "dimension must be between 1 and 50"),
         ({"size_y": 50.01}, "dimension must be between 1 and 50"),
     ],
 )
-def test_rejects_docking_box_outside_supported_bounds(overrides: dict, message: str):
+def test_rejects_docking_box_dimensions_outside_supported_bounds(overrides: dict, message: str):
     with pytest.raises(InputValidationError, match=message):
         _validate_settings(base_settings(**overrides))
 
 
-def test_accepts_docking_box_boundary_values():
+def test_settings_allow_translated_coordinate_origins():
     _validate_settings(
-        base_settings(
-            center_x=-1000.0,
-            center_y=1000.0,
-            center_z=0.0,
-            size_x=1.0,
-            size_y=50.0,
-            size_z=20.0,
-        )
+        base_settings(center_x=-2500.0, center_y=3500.0, center_z=1200.0)
     )
+
+
+def test_docking_box_must_overlap_receptor_coordinate_extent(tmp_path: Path):
+    receptor = write_pdbqt(
+        tmp_path / "translated-receptor.pdbqt", x=1501.0, y=1502.0, z=1503.0
+    )
+    _validate_docking_box_against_receptor(
+        receptor,
+        base_settings(
+            center_x=1501.0, center_y=1502.0, center_z=1503.0,
+            size_x=10.0, size_y=10.0, size_z=10.0,
+        ),
+    )
+    with pytest.raises(InputValidationError, match="does not overlap the receptor"):
+        _validate_docking_box_against_receptor(
+            receptor,
+            base_settings(
+                center_x=1600.0, center_y=1502.0, center_z=1503.0,
+                size_x=10.0, size_y=10.0, size_z=10.0,
+            ),
+        )
+
+
+def test_docking_box_validator_rejects_malformed_receptor_coordinates(tmp_path: Path):
+    receptor = tmp_path / "malformed-receptor.pdbqt"
+    receptor.write_text("ATOM      1  C   LIG A   1       bad     2.000   3.000\n", encoding="utf-8")
+    with pytest.raises(InputValidationError, match="invalid coordinates"):
+        _validate_docking_box_against_receptor(receptor, base_settings())
 
 
 def test_successful_vina_run_creates_outputs_and_report(tmp_path: Path):

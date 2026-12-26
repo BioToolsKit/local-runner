@@ -29,7 +29,6 @@ from .errors import (
     InputValidationError,
 )
 
-MAX_DOCKING_BOX_CENTER_ANGSTROM = 1000.0
 MIN_DOCKING_BOX_SIZE_ANGSTROM = 1.0
 MAX_DOCKING_BOX_SIZE_ANGSTROM = 50.0
 
@@ -121,10 +120,6 @@ def _validate_settings(settings: DockingSettings) -> None:
         raise InputValidationError("Docking box coordinates and dimensions must be finite numbers.")
     if not all(value > 0 for value in dimensions):
         raise InputValidationError("Docking box dimensions must all be greater than zero.")
-    if not all(abs(value) <= MAX_DOCKING_BOX_CENTER_ANGSTROM for value in coordinates):
-        raise InputValidationError(
-            "Docking box center coordinates must be between -1000 and 1000 Angstroms."
-        )
     if not all(MIN_DOCKING_BOX_SIZE_ANGSTROM <= value <= MAX_DOCKING_BOX_SIZE_ANGSTROM for value in dimensions):
         raise InputValidationError(
             "Each docking box dimension must be between 1 and 50 Angstroms."
@@ -139,6 +134,64 @@ def _validate_settings(settings: DockingSettings) -> None:
         raise InputValidationError("Energy range must be a finite, non-negative number.")
     if not math.isfinite(settings.min_rmsd) or settings.min_rmsd < 0:
         raise InputValidationError("Minimum RMSD must be a finite, non-negative number.")
+
+
+def _validate_docking_box_against_receptor(
+    receptor_pdbqt: str | bytes | Path,
+    settings: DockingSettings,
+) -> None:
+    """Require the axis-aligned Vina box to overlap the receptor coordinate extent."""
+    try:
+        if isinstance(receptor_pdbqt, Path):
+            receptor_text = receptor_pdbqt.read_text(encoding="utf-8", errors="strict")
+        elif isinstance(receptor_pdbqt, bytes):
+            receptor_text = receptor_pdbqt.decode("utf-8", errors="strict")
+        else:
+            receptor_text = receptor_pdbqt
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputValidationError(f"Could not read receptor PDBQT coordinates: {exc}") from exc
+
+    atoms: list[tuple[float, float, float]] = []
+    for line_number, line in enumerate(receptor_text.splitlines(), start=1):
+        if not line.startswith(("ATOM  ", "HETATM")):
+            continue
+        if len(line) < 54:
+            raise InputValidationError(
+                f"Receptor PDBQT atom record on line {line_number} has incomplete coordinate fields."
+            )
+        try:
+            coordinates = tuple(
+                float(line[start:end])
+                for start, end in ((30, 38), (38, 46), (46, 54))
+            )
+        except ValueError as exc:
+            raise InputValidationError(
+                f"Receptor PDBQT atom record on line {line_number} has invalid coordinates."
+            ) from exc
+        if not all(math.isfinite(value) for value in coordinates):
+            raise InputValidationError(
+                f"Receptor PDBQT atom record on line {line_number} has non-finite coordinates."
+            )
+        atoms.append(coordinates)
+
+    if not atoms:
+        raise InputValidationError("Receptor PDBQT contains no usable atom coordinates.")
+
+    receptor_min = tuple(min(atom[axis] for atom in atoms) for axis in range(3))
+    receptor_max = tuple(max(atom[axis] for atom in atoms) for axis in range(3))
+    centers = (settings.center_x, settings.center_y, settings.center_z)
+    dimensions = (settings.size_x, settings.size_y, settings.size_z)
+
+    for axis, center, dimension, minimum, maximum in zip(
+        "XYZ", centers, dimensions, receptor_min, receptor_max
+    ):
+        box_min = center - dimension / 2.0
+        box_max = center + dimension / 2.0
+        if box_max < minimum or box_min > maximum:
+            raise InputValidationError(
+                "The docking box does not overlap the receptor's coordinate extent. "
+                "Move the box to cover the receptor or use a P2Rank suggestion."
+            )
 
 
 def resolve_vina_binary(binary: str | Path | None = None) -> str:
@@ -540,6 +593,7 @@ def run_vina(
     _validate_settings(settings)
     receptor = _validate_pdbqt(receptor_file, "Receptor")
     ligand = _validate_pdbqt(ligand_file, "Ligand")
+    _validate_docking_box_against_receptor(receptor, settings)
     if receptor == ligand:
         raise InputValidationError("Receptor and ligand must be different files.")
 
