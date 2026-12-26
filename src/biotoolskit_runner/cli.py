@@ -14,6 +14,7 @@ from .errors import ConfigurationError, RunnerError
 from .p2rank import check_p2rank, install_p2rank
 from .preparation import (
     check_chemistry_dependencies,
+    prepare_ligand_from_file,
     prepare_ligand_from_sdf,
     prepare_ligand_from_smiles,
     prepare_receptor,
@@ -117,10 +118,10 @@ def build_parser() -> argparse.ArgumentParser:
     prepare_rec.add_argument("--timeout", type=int, default=900)
 
     prepare_lig = subparsers.add_parser(
-        "prepare-ligand", help="Prepare one SDF molecule or generate a ligand from SMILES."
+        "prepare-ligand", help="Prepare one SDF/MOL2/PDB molecule or generate a ligand from SMILES."
     )
     ligand_source = prepare_lig.add_mutually_exclusive_group(required=True)
-    ligand_source.add_argument("--input", type=Path, help="Input SDF file containing exactly one molecule.")
+    ligand_source.add_argument("--input", type=Path, help="Input SDF, MOL2 or isolated single-residue PDB ligand file.")
     ligand_source.add_argument("--smiles", help="SMILES string for a single ligand.")
     prepare_lig.add_argument("--output", required=True, type=Path, help="Output ligand PDBQT file.")
     prepare_lig.add_argument("--name", default="ligand", help="Name assigned to a SMILES-derived ligand.")
@@ -242,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
                 "max_iterations": args.max_iterations,
             }
             if args.input:
-                result = prepare_ligand_from_sdf(args.input, args.output, **common)
+                result = prepare_ligand_from_file(args.input, args.output, **common)
             else:
                 result = prepare_ligand_from_smiles(
                     args.smiles, args.output, name=args.name, **common

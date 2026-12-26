@@ -15,7 +15,7 @@ from typing import Any
 
 MAX_INSPECTION_BYTES = 12 * 1024 * 1024
 SUPPORTED_RECEPTOR_FORMATS = {"pdb", "cif", "mmcif"}
-SUPPORTED_LIGAND_FORMATS = {"sdf", "smiles"}
+SUPPORTED_LIGAND_FORMATS = {"sdf", "mol2", "pdb", "smiles"}
 
 _WATER_NAMES = {"HOH", "WAT", "H2O", "DOD"}
 _ION_ELEMENTS = {
@@ -352,10 +352,10 @@ def inspect_ligand_structure(
     data: bytes | None = None,
     smiles: str | None = None,
 ) -> dict[str, Any]:
-    """Inspect one ligand from SDF or SMILES without changing its chemical state."""
-    normalized_format = input_format.lower() if isinstance(input_format, str) else ""
+    """Inspect one ligand from SDF, MOL2, PDB or SMILES without modifying it."""
+    normalized_format = input_format.lower().lstrip(".") if isinstance(input_format, str) else ""
     if normalized_format not in SUPPORTED_LIGAND_FORMATS:
-        raise ValueError("Ligand inspection supports SDF and SMILES.")
+        raise ValueError("Ligand inspection supports SDF, MOL2, isolated PDB and SMILES.")
     try:
         from rdkit import Chem
         from rdkit.Chem import rdMolDescriptors
@@ -366,23 +366,51 @@ def inspect_ligand_structure(
 
     if normalized_format == "sdf":
         text = _decode_structure_text(data or b"", "Ligand SDF")
-        # Keep the leading blank title line in the SD Mol block; RDKit expects
-        # all three header lines before atom/bond counts.
-        records = [record.rstrip("\r\n") for record in text.split("$" * 4) if record.strip()]
+        records = [record.rstrip("\r\n") for record in text.split("$$$$") if record.strip()]
         if len(records) != 1:
             raise ValueError(
                 "SDF inspection requires exactly one valid molecule; "
                 f"found {len(records)} record(s)."
             )
-        # Parse the Mol block directly from memory. SDMolSupplier keeps a
-        # file handle alive on some Windows/Python combinations, preventing
-        # TemporaryDirectory cleanup immediately after the inspection.
-        molecule = Chem.MolFromMolBlock(
-            records[0], removeHs=False, sanitize=True
-        )
+        molecule = Chem.MolFromMolBlock(records[0], removeHs=False, sanitize=True)
         if molecule is None:
             raise ValueError(
                 "SDF inspection contains one record, but RDKit could not parse or sanitize the molecule."
+            )
+    elif normalized_format == "mol2":
+        text = _decode_structure_text(data or b"", "Ligand MOL2")
+        if text.count("@<TRIPOS>MOLECULE") != 1:
+            raise ValueError("MOL2 inspection requires exactly one @<TRIPOS>MOLECULE record.")
+        molecule = Chem.MolFromMol2Block(
+            text, sanitize=True, removeHs=False, cleanupSubstructures=True
+        )
+        if molecule is None:
+            raise ValueError("RDKit could not parse or sanitize the MOL2 molecule.")
+    elif normalized_format == "pdb":
+        text = _decode_structure_text(data or b"", "Ligand PDB")
+        if sum(line.startswith("MODEL ") for line in text.splitlines()) > 1:
+            raise ValueError("Ligand PDB inspection requires exactly one coordinate model.")
+        if not any(line.startswith(("ATOM  ", "HETATM")) for line in text.splitlines()):
+            raise ValueError("Ligand PDB contains no ATOM/HETATM coordinate records.")
+        molecule = Chem.MolFromPDBBlock(
+            text, sanitize=True, removeHs=False, proximityBonding=True
+        )
+        if molecule is None:
+            raise ValueError("RDKit could not parse or sanitize the ligand PDB.")
+        residues = {
+            (
+                atom.GetPDBResidueInfo().GetChainId(),
+                atom.GetPDBResidueInfo().GetResidueNumber(),
+                atom.GetPDBResidueInfo().GetInsertionCode(),
+                atom.GetPDBResidueInfo().GetResidueName().strip(),
+            )
+            for atom in molecule.GetAtoms()
+            if atom.GetAtomicNum() > 1 and atom.GetPDBResidueInfo() is not None
+        }
+        if len(residues) != 1:
+            raise ValueError(
+                "Ligand PDB must contain exactly one non-hydrogen residue. "
+                "Upload an isolated ligand, not a protein or protein–ligand complex."
             )
     else:
         if not isinstance(smiles, str) or not smiles.strip() or len(smiles) > 8192:
@@ -420,6 +448,14 @@ def inspect_ligand_structure(
         warnings.append(
             "No 3D conformer is present. The ligand preparation stage must generate 3D coordinates."
         )
+    if normalized_format == "pdb":
+        warnings.append(
+            "PDB files may not encode full bond orders. RDKit uses CONECT records and/or coordinate-based proximity bonding; verify connectivity, aromaticity and stereochemistry. Prefer SDF or MOL2 when available."
+        )
+    elif normalized_format == "mol2":
+        warnings.append(
+            "Review MOL2 atom types, bond orders and formal charges in the normalized SDF before docking."
+        )
 
     return {
         "schema_version": 1,
@@ -449,7 +485,7 @@ def inspect_ligand_structure(
         "warnings": warnings,
         "notes": [
             "This inspection did not add atoms, change stereochemistry, enumerate protomers/tautomers, or alter coordinates.",
-            "SDF inspection requires exactly one valid molecule.",
+            "File input must represent exactly one ligand; PDB files must contain one isolated residue.",
         ],
     }
 
@@ -528,16 +564,17 @@ def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
         enumerate_states = payload.get("enumerate_states", False)
         if not isinstance(enumerate_states, bool):
             raise ValueError("enumerate_states must be true or false.")
-        if input_format == "sdf":
+        if input_format in {"sdf", "mol2", "pdb"}:
             allowed = {"structure_type", "input_format", "filename", "file_base64"} | enumeration_keys
             if set(payload) - allowed or not {"structure_type", "input_format", "file_base64"}.issubset(payload):
-                raise ValueError("SDF inspection accepts structure_type, input_format, filename, file_base64, and optional state-enumeration settings.")
+                raise ValueError("File-based ligand inspection accepts structure_type, input_format, filename, file_base64, and optional state-enumeration settings.")
             data = _decode_base64_field(payload["file_base64"], "file_base64")
             result = inspect_ligand_structure(
-                input_format="sdf", filename=filename, data=data
+                input_format=input_format, filename=filename, data=data
             )
-            state_data = data
-            state_smiles = None
+            state_data = data if input_format == "sdf" else None
+            state_smiles = None if input_format == "sdf" else result["canonical_smiles"]
+            state_input_format = "sdf" if input_format == "sdf" else "smiles"
         elif input_format == "smiles":
             allowed = {"structure_type", "input_format", "filename", "smiles"} | enumeration_keys
             if set(payload) - allowed or not {"structure_type", "input_format", "smiles"}.issubset(payload):
@@ -547,8 +584,9 @@ def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
             )
             state_data = None
             state_smiles = payload["smiles"]
+            state_input_format = "smiles"
         else:
-            raise ValueError("Ligand inspection supports SDF and SMILES.")
+            raise ValueError("Ligand inspection supports SDF, MOL2, isolated PDB and SMILES.")
 
         if enumerate_states:
             ph_low = payload.get("ph_low", 7.4)
@@ -566,7 +604,7 @@ def inspect_structure_request(payload: dict[str, Any]) -> dict[str, Any]:
             states = enumerate_ligand_states(
                 data=state_data,
                 smiles=state_smiles,
-                input_format=input_format,
+                input_format=state_input_format,
                 ph_low=float(ph_low),
                 ph_high=float(ph_high),
                 max_candidates=max_candidates,

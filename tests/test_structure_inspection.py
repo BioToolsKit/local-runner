@@ -169,3 +169,65 @@ def test_inspection_request_rejects_unknown_fields_and_invalid_base64():
             "input_format": "pdb",
             "file_base64": "not base64",
         })
+
+
+def _ligand_pdb_fixture() -> bytes:
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    molecule = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    assert AllChem.EmbedMolecule(molecule, randomSeed=23) == 0
+    return Chem.MolToPDBBlock(molecule).encode("ascii")
+
+
+def _ligand_mol2_fixture() -> bytes:
+    return "@<TRIPOS>MOLECULE\nethanol\n 9 8 0 0 0\nSMALL\nNO_CHARGES\n@<TRIPOS>ATOM\n      1 C1          0.0000    0.0000    0.0000 C.3       1 LIG1       0.0000\n      2 C2          1.5000    0.0000    0.0000 C.3       1 LIG1       0.0000\n      3 O1          2.8000    0.0000    0.0000 O.3       1 LIG1       0.0000\n      4 H1         -0.3000    1.0000    0.0000 H         1 LIG1       0.0000\n      5 H2         -0.3000   -0.5000    0.8500 H         1 LIG1       0.0000\n      6 H3         -0.3000   -0.5000   -0.8500 H         1 LIG1       0.0000\n      7 H4          1.8000    0.5000    0.8500 H         1 LIG1       0.0000\n      8 H5          1.8000    0.5000   -0.8500 H         1 LIG1       0.0000\n      9 H6          3.3000    0.5000    0.0000 H         1 LIG1       0.0000\n@<TRIPOS>BOND\n     1     1     2 1\n     2     2     3 1\n     3     1     4 1\n     4     1     5 1\n     5     1     6 1\n     6     2     7 1\n     7     2     8 1\n     8     3     9 1\n".encode("ascii")
+
+
+@pytest.mark.parametrize(
+    ("input_format", "filename", "data"),
+    [
+        ("pdb", "ligand.pdb", _ligand_pdb_fixture),
+        ("mol2", "ligand.mol2", _ligand_mol2_fixture),
+    ],
+)
+def test_coordinate_ligand_inspection_reports_formula_and_3d(
+    input_format: str, filename: str, data
+):
+    report = inspect_ligand_structure(
+        input_format=input_format, filename=filename, data=data()
+    )
+    assert report["status"] == "inspected"
+    assert report["input_format"] == input_format
+    assert report["molecule_count"] == 1
+    assert report["molecular_formula"] == "C2H6O"
+    assert report["fragment_count"] == 1
+    assert report["has_3d_coordinates"] is True
+    assert report["assessment"]["structure_modified"] is False
+
+
+@pytest.mark.parametrize(
+    ("input_format", "filename", "data"),
+    [
+        ("pdb", "ligand.pdb", _ligand_pdb_fixture),
+        ("mol2", "ligand.mol2", _ligand_mol2_fixture),
+    ],
+)
+def test_inspection_request_accepts_coordinate_ligand_formats(
+    input_format: str, filename: str, data
+):
+    payload = {
+        "structure_type": "ligand",
+        "input_format": input_format,
+        "filename": filename,
+        "file_base64": base64.b64encode(data()).decode("ascii"),
+    }
+    report = inspect_structure_request(payload)
+    assert report["input_format"] == input_format
+    assert report["molecular_formula"] == "C2H6O"
+
+
+def test_mol2_inspection_rejects_multiple_molecule_records():
+    data = _ligand_mol2_fixture() + _ligand_mol2_fixture()
+    with pytest.raises(ValueError, match="exactly one"):
+        inspect_ligand_structure(input_format="mol2", filename="two.mol2", data=data)

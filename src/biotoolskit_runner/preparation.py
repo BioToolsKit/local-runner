@@ -1,8 +1,7 @@
 """Meeko/RDKit preparation helpers for AutoDock Vina.
 
-This module deliberately keeps chemical preparation explicit: it does not
-silently assign a new protonation state, remove cofactors, or guess a docking
-site. Ligand input is limited to one molecule per SDF file in this milestone.
+Ligand files are normalized through RDKit before Meeko parameterization.
+Protonation/tautomer choice and the docking site remain explicit user decisions.
 """
 from __future__ import annotations
 
@@ -616,6 +615,128 @@ def _prepare_ligand_molecule(
     return molecule, generated_3d, force_field
 
 
+def _load_single_ligand_file(source: Path, input_format: str, chem: Any) -> Any:
+    """Read exactly one ligand from SDF, MOL2 or an isolated single-residue PDB."""
+    normalized = input_format.lower().lstrip(".")
+    try:
+        text = source.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputValidationError(f"Could not read ligand {normalized.upper()} file: {exc}") from exc
+
+    if normalized == "sdf":
+        try:
+            supplier = chem.SDMolSupplier(str(source), sanitize=True, removeHs=False)
+            molecules = list(supplier)
+        except Exception as exc:
+            raise InputValidationError(f"Could not read ligand SDF: {exc}") from exc
+        if len(molecules) != 1:
+            raise InputValidationError(
+                f"SDF input must contain exactly one molecule; found {len(molecules)} records."
+            )
+        molecule = molecules[0]
+        if molecule is None:
+            raise InputValidationError("RDKit could not parse the molecule in the SDF file.")
+        return molecule
+
+    if normalized == "mol2":
+        if text.count("@<TRIPOS>MOLECULE") != 1:
+            raise InputValidationError("MOL2 input must contain exactly one @<TRIPOS>MOLECULE record.")
+        try:
+            molecule = chem.MolFromMol2Block(
+                text, sanitize=True, removeHs=False, cleanupSubstructures=True
+            )
+        except Exception as exc:
+            raise InputValidationError(f"Could not parse ligand MOL2: {exc}") from exc
+        if molecule is None:
+            raise InputValidationError(
+                "RDKit could not parse the MOL2 molecule. Check its atom types, bond table and Tripos sections."
+            )
+        return molecule
+
+    if normalized == "pdb":
+        if sum(line.startswith("MODEL ") for line in text.splitlines()) > 1:
+            raise InputValidationError(
+                "Ligand PDB input must contain one coordinate model. Split the desired model into its own file first."
+            )
+        if not any(line.startswith(("ATOM  ", "HETATM")) for line in text.splitlines()):
+            raise InputValidationError("Ligand PDB contains no ATOM/HETATM coordinate records.")
+        try:
+            molecule = chem.MolFromPDBBlock(
+                text, sanitize=True, removeHs=False, proximityBonding=True
+            )
+        except Exception as exc:
+            raise InputValidationError(f"Could not parse ligand PDB: {exc}") from exc
+        if molecule is None:
+            raise InputValidationError(
+                "RDKit could not parse the ligand PDB. Supply an isolated ligand residue with valid coordinates."
+            )
+        residue_keys = set()
+        for atom in molecule.GetAtoms():
+            if atom.GetAtomicNum() <= 1:
+                continue
+            info = atom.GetPDBResidueInfo()
+            if info is not None:
+                residue_keys.add((
+                    info.GetChainId(),
+                    info.GetResidueNumber(),
+                    info.GetInsertionCode(),
+                    info.GetResidueName().strip(),
+                ))
+        if len(residue_keys) != 1:
+            raise InputValidationError(
+                "Ligand PDB must contain exactly one non-hydrogen residue. "
+                "Do not upload a whole protein or protein–ligand complex as the ligand."
+            )
+        return molecule
+
+    raise InputValidationError("Ligand file format must be SDF, MOL2 or PDB.")
+
+
+def prepare_ligand_from_file(
+    input_file: str | Path,
+    output_file: str | Path,
+    *,
+    input_format: str | None = None,
+    meeko_binary: str | Path | None = None,
+    timeout_seconds: int = 600,
+    optimize: bool = True,
+    seed: int = 2026,
+    max_iterations: int = 500,
+    charge_model: str = "gasteiger",
+) -> PreparationResult:
+    """Prepare one SDF, MOL2 or isolated ligand PDB structure into PDBQT."""
+    source_path = Path(input_file).expanduser()
+    normalized_format = (
+        input_format.lower().lstrip(".")
+        if isinstance(input_format, str) and input_format.strip()
+        else source_path.suffix.lower().lstrip(".")
+    )
+    suffixes = {"sdf": ".sdf", "mol2": ".mol2", "pdb": ".pdb"}
+    if normalized_format not in suffixes:
+        raise InputValidationError("Ligand file format must be SDF, MOL2 or PDB.")
+    source = _validate_input_file(input_file, "Ligand", {suffixes[normalized_format]})
+    if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
+        raise InputValidationError("Ligand charge_model must be gasteiger, nagl, espaloma, or zero.")
+    output = _new_output_path(output_file, ".pdbqt")
+    _ensure_auxiliary_paths_available([
+        output.with_suffix(".prepare.log"),
+        output.with_suffix(".prepare.json"),
+        output.with_name(output.stem + ".normalized.sdf"),
+    ])
+    chem, _ = _import_rdkit()
+    molecule = _load_single_ligand_file(source, normalized_format, chem)
+    molecule, generated_3d, force_field = _prepare_ligand_molecule(
+        molecule, name=source.stem, seed=seed,
+        optimize=optimize, max_iterations=max_iterations,
+    )
+    return _run_ligand_meeko(
+        molecule, source, output, chem, meeko_binary, timeout_seconds,
+        input_format=normalized_format.upper(), generated_3d=generated_3d,
+        force_field=force_field, optimize=optimize, seed=seed,
+        charge_model=charge_model,
+    )
+
+
 def prepare_ligand_from_sdf(
     input_file: str | Path,
     output_file: str | Path,
@@ -628,38 +749,26 @@ def prepare_ligand_from_sdf(
     charge_model: str = "gasteiger",
 ) -> PreparationResult:
     """Prepare exactly one molecule from SDF into a ligand PDBQT file."""
-    if charge_model not in {"gasteiger", "nagl", "espaloma", "zero"}:
-        raise InputValidationError("Ligand charge_model must be gasteiger, nagl, espaloma, or zero.")
-    source = _validate_input_file(input_file, "Ligand", {".sdf"})
-    output = _new_output_path(output_file, ".pdbqt")
-    _ensure_auxiliary_paths_available([
-        output.with_suffix(".prepare.log"),
-        output.with_suffix(".prepare.json"),
-        output.with_name(output.stem + ".normalized.sdf"),
-    ])
-    chem, _ = _import_rdkit()
-    try:
-        supplier = chem.SDMolSupplier(str(source), sanitize=True, removeHs=False)
-        molecules = list(supplier)
-    except Exception as exc:
-        raise InputValidationError(f"Could not read ligand SDF: {exc}") from exc
-    if len(molecules) != 1:
-        raise InputValidationError(
-            f"This release accepts exactly one molecule per SDF file; found {len(molecules)} records."
-        )
-    if molecules[0] is None:
-        raise InputValidationError("RDKit could not parse the molecule in the SDF file.")
-
-    molecule, generated_3d, force_field = _prepare_ligand_molecule(
-        molecules[0], name=source.stem, seed=seed,
-        optimize=optimize, max_iterations=max_iterations,
-    )
-    return _run_ligand_meeko(
-        molecule, source, output, chem, meeko_binary, timeout_seconds,
-        input_format="SDF", generated_3d=generated_3d,
-        force_field=force_field, optimize=optimize, seed=seed,
+    return prepare_ligand_from_file(
+        input_file, output_file, input_format="sdf",
+        meeko_binary=meeko_binary, timeout_seconds=timeout_seconds,
+        optimize=optimize, seed=seed, max_iterations=max_iterations,
         charge_model=charge_model,
     )
+
+
+def prepare_ligand_from_mol2(
+    input_file: str | Path, output_file: str | Path, **options: Any
+) -> PreparationResult:
+    """Prepare one MOL2 ligand into PDBQT."""
+    return prepare_ligand_from_file(input_file, output_file, input_format="mol2", **options)
+
+
+def prepare_ligand_from_pdb(
+    input_file: str | Path, output_file: str | Path, **options: Any
+) -> PreparationResult:
+    """Prepare one isolated single-residue PDB ligand into PDBQT."""
+    return prepare_ligand_from_file(input_file, output_file, input_format="pdb", **options)
 
 
 def prepare_ligand_from_smiles(
@@ -766,6 +875,14 @@ def _run_ligand_meeko(
                 "No pH-based protonation or tautomer enumeration was performed.",
                 "Formal charges and stereochemistry were taken from the supplied molecular representation.",
                 "Confirm ligand protonation, tautomer and stereochemistry before interpreting docking scores.",
+                *(
+                    ["PDB input may not encode full bond orders. RDKit used CONECT records and/or coordinate-based proximity bonding; verify connectivity, aromaticity and stereochemistry."]
+                    if input_format == "PDB" else []
+                ),
+                *(
+                    ["MOL2 atom and bond typing was interpreted by RDKit; review the normalized SDF and Meeko diagnostics before docking."]
+                    if input_format == "MOL2" else []
+                ),
             ],
         },
     )

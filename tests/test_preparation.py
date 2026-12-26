@@ -15,6 +15,7 @@ from biotoolskit_runner.errors import InputValidationError
 from biotoolskit_runner.preparation import (
     check_chemistry_dependencies,
     resolve_meeko_binary,
+    prepare_ligand_from_file,
     prepare_ligand_from_sdf,
     prepare_ligand_from_smiles,
     prepare_receptor,
@@ -262,3 +263,50 @@ def test_installed_meeko_commands_are_discoverable_and_respond_to_help():
         )
         assert completed.returncode == 0, completed.stderr
         assert "usage" in (completed.stdout + completed.stderr).lower()
+
+
+def _ethanol_pdb_text() -> str:
+    molecule = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    assert AllChem.EmbedMolecule(molecule, randomSeed=19) == 0
+    return Chem.MolToPDBBlock(molecule)
+
+
+def _ethanol_mol2_text() -> str:
+    return "@<TRIPOS>MOLECULE\nethanol\n 9 8 0 0 0\nSMALL\nNO_CHARGES\n@<TRIPOS>ATOM\n      1 C1          0.0000    0.0000    0.0000 C.3       1 LIG1       0.0000\n      2 C2          1.5000    0.0000    0.0000 C.3       1 LIG1       0.0000\n      3 O1          2.8000    0.0000    0.0000 O.3       1 LIG1       0.0000\n      4 H1         -0.3000    1.0000    0.0000 H         1 LIG1       0.0000\n      5 H2         -0.3000   -0.5000    0.8500 H         1 LIG1       0.0000\n      6 H3         -0.3000   -0.5000   -0.8500 H         1 LIG1       0.0000\n      7 H4          1.8000    0.5000    0.8500 H         1 LIG1       0.0000\n      8 H5          1.8000    0.5000   -0.8500 H         1 LIG1       0.0000\n      9 H6          3.3000    0.5000    0.0000 H         1 LIG1       0.0000\n@<TRIPOS>BOND\n     1     1     2 1\n     2     2     3 1\n     3     1     4 1\n     4     1     5 1\n     5     1     6 1\n     6     2     7 1\n     7     2     8 1\n     8     3     9 1\n"
+
+
+@pytest.mark.parametrize(
+    ("extension", "input_format", "text"),
+    [
+        (".pdb", "pdb", _ethanol_pdb_text),
+        (".mol2", "mol2", _ethanol_mol2_text),
+    ],
+)
+def test_prepare_coordinate_ligand_formats_normalize_to_sdf_and_pdbqt(
+    tmp_path: Path, extension: str, input_format: str, text
+):
+    source = tmp_path / ("ethanol" + extension)
+    source.write_text(text(), encoding="utf-8")
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_ligand.py")
+    output = tmp_path / "prepared.pdbqt"
+
+    with patch("biotoolskit_runner.preparation.subprocess.run", side_effect=successful_meeko):
+        result = prepare_ligand_from_file(source, output, meeko_binary=meeko)
+
+    report = json.loads(Path(result.report_file).read_text(encoding="utf-8"))
+    assert report["input_format"] == input_format.upper()
+    assert report["quality_control"]["status"] == "passed"
+    normalized = output.with_name(output.stem + ".normalized.sdf")
+    molecule = next(iter(Chem.SDMolSupplier(str(normalized), removeHs=False)))
+    assert molecule is not None
+    assert molecule.GetNumConformers() == 1
+    assert molecule.GetConformer().Is3D()
+    assert any(atom.GetAtomicNum() == 1 for atom in molecule.GetAtoms())
+
+
+def test_prepare_pdb_ligand_rejects_multi_residue_protein_complex(tmp_path: Path):
+    source = tmp_path / "complex.pdb"
+    source.write_text(_ethanol_pdb_text().replace("UNL     1", "UNL     2", 1), encoding="utf-8")
+    meeko = fake_meeko_script(tmp_path / "mk_prepare_ligand.py")
+    with pytest.raises(InputValidationError, match="exactly one non-hydrogen residue"):
+        prepare_ligand_from_file(source, tmp_path / "complex.pdbqt", meeko_binary=meeko)

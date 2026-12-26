@@ -15,22 +15,28 @@ existing scripts. The GitHub repository path remains
 | Input | Preparation | Output |
 |---|---|---|
 | Receptor PDB | Meeko RDKit parser with automatic fallback to its bundled ProDy parser | Receptor PDBQT + Meeko JSON + parser diagnostics |
-| Ligand SDF (one molecule) | RDKit adds missing hydrogens, creates 3D coordinates if needed, optionally minimizes; Meeko parameterizes | Ligand PDBQT |
+| Ligand SDF (one molecule) | RDKit reads bond orders, adds missing hydrogens, creates 3D coordinates if needed and optionally minimizes; Meeko parameterizes | Ligand PDBQT |
+| Ligand MOL2 (one molecule) | RDKit reads Tripos atom/bond types, normalizes to SDF and prepares with Meeko | Ligand PDBQT |
+| Ligand PDB (one isolated residue) | RDKit reads coordinates and CONECT/proximity bonds, normalizes to SDF and prepares with Meeko | Ligand PDBQT |
 | Ligand SMILES | RDKit creates a molecule, adds hydrogens, generates a 3D conformer and optionally minimizes; Meeko parameterizes | Ligand PDBQT |
 | Receptor + ligand PDBQT | AutoDock Vina | Docked poses, logs, affinity table and JSON report |
 
 ## Important scientific limitations
 
-- **No automatic pH-based protonation or tautomer enumeration.** The supplied
-  SMILES/SDF formal charge and stereochemistry are retained. Choose the intended
-  protonation and tautomer state before preparation.
+- The standalone CLI preserves the supplied molecular representation and does
+  not silently choose pH-dependent protomers or tautomers. The Dock 0.6 guided
+  web workflow can optionally enumerate candidate states for explicit user
+  selection; verify the selected state before docking.
 - Receptor preparation does not automatically decide whether waters, ions,
   cofactors, alternate conformations or missing residues should be retained.
   Review the input and Meeko warnings before docking.
 - The receptor preparation command creates a rigid receptor PDBQT. Flexible
   side-chain selection is not exposed in this initial CLI.
-- SDF input must contain exactly one molecule. Multi-molecule SDFs are rejected
-  to avoid silently docking an unintended record.
+- File-based ligand input must represent exactly one ligand. SDF and MOL2 must
+  contain one record; PDB must contain one isolated non-hydrogen residue, not a
+  protein or protein–ligand complex. PDB bond orders may be inferred from CONECT
+  records and/or coordinates, so verify connectivity and aromaticity carefully.
+  Prefer SDF or MOL2 when authoritative bond orders are available.
 - A binding site must be defined by the user. BioToolsKit does not yet infer a
   binding pocket. Use co-crystallized ligand coordinates or a validated pocket
   definition to set the Vina box.
@@ -254,9 +260,10 @@ References: [P2Rank releases](https://github.com/rdk/p2rank/releases),
 BioToolsKit Dock 0.5.2 exposes local asynchronous preparation operations through
 the same paired loopback API used by docking:
 
-- `POST /v1/preparations` accepts a receptor PDB, a single-molecule SDF, or a
-  SMILES string. File uploads are limited to 8 MiB and all requests require the
-  paired browser bearer token and the exact allowed website origin.
+- `POST /v1/preparations` accepts a receptor PDB, a single-molecule SDF/MOL2,
+  an isolated single-residue ligand PDB, or a SMILES string. File uploads are
+  limited to 8 MiB and all requests require the paired browser bearer token and
+  the exact allowed website origin.
 - `GET /v1/preparations/{preparation_id}` reports queued, running, completed
   or failed state.
 - `GET /v1/preparations/{preparation_id}/files/{filename}` downloads only
@@ -265,14 +272,15 @@ the same paired loopback API used by docking:
   after it has reached a terminal state.
 
 One preparation or docking task may run at a time. Receptor preparation in
-this release accepts PDB only and uses the existing Meeko parser path; ligand
-preparation accepts one SDF molecule or SMILES and generates 3D coordinates,
-adds explicit hydrogens, optionally optimizes with MMFF94s/UFF, then calls
-Meeko for PDBQT parameterization. The current preparation API does not yet provide guided pH-based
-protonation/tautomer selection, missing-heavy-atom/loop repair, user-reviewed
-chain/alternate-location/water/ion/cofactor selection, or a complete
-pre-docking quality-control gate. Local P2Rank 2.5.1 pocket prediction is a
-separate optional capability in Dock 0.5.2. Preparation files are stored
+this release accepts PDB only and uses the Meeko parser path. Ligand preparation
+accepts one SDF or MOL2 molecule, an isolated single-residue PDB ligand, or
+SMILES; it generates 3D coordinates when needed, adds explicit hydrogens,
+optionally optimizes with MMFF94s/UFF, then calls Meeko for PDBQT
+parameterization. The Dock 0.6 guided web workflow additionally provides
+non-destructive structure inspection, user-reviewed receptor model/chain/
+component choices, PDBFixer/OpenMM repair assessment, hydrogen placement at a
+selected pH, optional ligand-state enumeration and PDBQT diagnostics. Local
+P2Rank 2.5.1 pocket prediction remains optional. Preparation files are stored
 locally under the BioToolsKit jobs directory.
 
 ## Prepare a receptor
@@ -316,11 +324,14 @@ Meeko's parser options are documented in its
 [receptor CLI reference](https://meeko.readthedocs.io/en/develop/rec_cli_options.html)
 and [installation guide](https://meeko.readthedocs.io/en/develop/installation.html).
 
-## Prepare a ligand from SDF
+## Prepare a ligand from SDF, MOL2 or PDB
 
-SDF files must contain exactly one molecule. If the file has 2D/no coordinates,
-RDKit generates a deterministic 3D conformer. Explicit hydrogens are added
-before Meeko parameterization.
+File inputs must contain exactly one ligand. PDB inputs must be an isolated
+single-residue ligand; whole proteins and protein–ligand complexes are rejected.
+PDB bond orders may be inferred from CONECT records and/or coordinates, so
+verify connectivity and aromaticity. SDF or MOL2 is preferred when authoritative
+bond orders are available. If coordinates are 2D or absent, RDKit generates a
+deterministic 3D conformer. Explicit hydrogens are added before Meeko.
 
 ```bash
 biotoolskit-dock prepare-ligand \
@@ -439,7 +450,7 @@ executable paths, or arbitrary filesystem paths.
 
 - [x] AutoDock Vina command wrapper
 - [x] Receptor PDB preparation with Meeko
-- [x] Ligand SDF preparation with RDKit + Meeko
+- [x] Ligand SDF, MOL2 and isolated PDB preparation with RDKit + Meeko
 - [x] SMILES-to-3D ligand generation with RDKit + Meeko
 - [x] Reports and logs for preparation and docking
 - [x] Dock 0.6 development: authenticated non-destructive protein/ligand structure inspection API
@@ -498,7 +509,7 @@ Current endpoints:
 - GET /v1/health — service readiness and pairing state.
 - POST /v1/pair — exchange the terminal pairing code for a session token.
 - GET /v1/capabilities — authenticated API stage and enabled operations.
-- POST /v1/structures/inspect — non-destructive local inspection of receptor PDB/mmCIF or ligand SDF/SMILES input; returns an inventory and warnings without changing the structure.
+- POST /v1/structures/inspect — non-destructive local inspection of receptor PDB/mmCIF or ligand SDF/MOL2/PDB/SMILES input; returns an inventory and warnings without changing the structure.
 - POST /v1/jobs — submit a local docking job using base64-encoded PDBQT file contents and validated settings.
 - GET /v1/jobs/{job_id} — retrieve job state, affinity rows and available artifact names.
 - POST /v1/jobs/{job_id}/cancel — cancel a queued or running job and terminate its Vina process.
