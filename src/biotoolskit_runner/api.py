@@ -593,6 +593,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             if not self._authorized():
                 return
             p2rank_info = _p2rank_capability()
+            structure_tools_info = structure_tools_status()
             self._send_json(200, {
                 "api_version": 1,
                 "runner_version": __version__,
@@ -619,7 +620,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     "ligand_aware_margin": True,
                     "blind_docking": False,
                 },
-                "structure_tools": structure_tools_status(),
+                "structure_tools": structure_tools_info,
                 "preparation": {
                     "receptor_formats": ["pdb", "cif", "mmcif"],
                     "guided_receptor_workflow": True,
@@ -640,7 +641,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                         "ligand": ["sdf", "smiles"],
                     },
                     "inspection_maximum_input_bytes": MAX_INSPECTION_BYTES,
-                    "pH_enumeration": structure_tools_status()["ligand_state_enumeration_enabled"],
+                    "pH_enumeration": structure_tools_info["ligand_state_enumeration_enabled"],
                     "pocket_prediction": False,
                 },
                 "resources": {
