@@ -203,6 +203,212 @@ def parse_affinities(text: str) -> tuple[AffinityResult, ...]:
     return tuple(results)
 
 
+
+
+def _read_pdbqt_models(path: Path) -> dict[int, list[str]]:
+    """Read atom records grouped by Vina MODEL number."""
+    models: dict[int, list[str]] = {}
+    current_model: int | None = None
+    saw_model = False
+    try:
+        lines = path.read_text(encoding="utf-8", errors="strict").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DockingExecutionError(f"Could not read Vina pose output as PDBQT: {exc}") from exc
+
+    for line in lines:
+        if line.startswith("MODEL"):
+            match = re.search(r"\bMODEL\s+(\d+)", line)
+            if not match:
+                raise DockingExecutionError("Vina pose output contains an invalid MODEL record.")
+            model_number = int(match.group(1))
+            if model_number in models and models[model_number]:
+                raise DockingExecutionError(f"Vina pose output repeats MODEL {model_number}.")
+            models.setdefault(model_number, [])
+            current_model = model_number
+            saw_model = True
+        elif line.startswith("ENDMDL"):
+            current_model = None
+        elif line.startswith(("ATOM  ", "HETATM")):
+            if current_model is None:
+                if saw_model:
+                    continue
+                current_model = 1
+            models.setdefault(current_model, []).append(line)
+
+    models = {number: atoms for number, atoms in models.items() if atoms}
+    if not models:
+        raise DockingExecutionError("Vina pose output contains no ATOM/HETATM coordinate records.")
+    return dict(sorted(models.items()))
+
+
+def _pdbqt_element(atom_type: str, atom_name: str) -> str:
+    """Translate AutoDock atom types to PDB chemical element symbols."""
+    token = atom_type.strip().upper()
+    mapping = {
+        "A": "C", "C": "C",
+        "N": "N", "NA": "N", "NS": "N",
+        "O": "O", "OA": "O", "OS": "O",
+        "S": "S", "SA": "S",
+        "P": "P", "F": "F",
+        "CL": "CL", "BR": "BR", "I": "I",
+        "H": "H", "HD": "H", "HS": "H",
+        "MG": "MG", "ZN": "ZN", "CA": "CA", "MN": "MN", "FE": "FE",
+    }
+    if token in mapping:
+        return mapping[token]
+    letters = re.sub(r"[^A-Za-z]", "", atom_name).upper()
+    if letters.startswith(("CL", "BR", "MG", "ZN", "FE")):
+        return letters[:2]
+    return letters[:1] or "C"
+
+
+def _pdbqt_atom_to_pdb(
+    line: str,
+    serial: int,
+    *,
+    record_override: str | None = None,
+    chain_override: str | None = None,
+    residue_name_override: str | None = None,
+    residue_number_override: str | None = None,
+) -> str:
+    """Convert one fixed-column PDBQT atom into a clean PDB ATOM/HETATM line."""
+    if not line.startswith(("ATOM  ", "HETATM")) or len(line) < 54:
+        raise DockingExecutionError("Encountered an invalid atom record in PDBQT output.")
+    if not 1 <= serial <= 99999:
+        raise DockingExecutionError("PDB export exceeds the five-digit atom serial limit.")
+
+    try:
+        x, y, z = (float(line[start:end]) for start, end in ((30, 38), (38, 46), (46, 54)))
+    except ValueError as exc:
+        raise DockingExecutionError("PDBQT output contains invalid atom coordinates.") from exc
+    if not all(math.isfinite(value) for value in (x, y, z)):
+        raise DockingExecutionError("PDBQT output contains non-finite atom coordinates.")
+
+    def numeric_field(start: int, end: int, fallback: float) -> float:
+        try:
+            value = float(line[start:end])
+            return value if math.isfinite(value) else fallback
+        except (ValueError, IndexError):
+            return fallback
+
+    occupancy = numeric_field(54, 60, 1.0)
+    b_factor = numeric_field(60, 66, 0.0)
+    tail = line[66:].split()
+    atom_type = tail[-1] if tail else ""
+    element = _pdbqt_element(atom_type, line[12:16])
+
+    record = (record_override or line[:6].strip()).upper()
+    atom_name = (line[12:16] or " X  ")[:4].ljust(4)
+    altloc = line[16:17] if len(line) > 16 else " "
+    residue_name = residue_name_override or (line[17:20].strip() or "UNK")
+    chain = chain_override if chain_override is not None else (
+        line[21:22] if len(line) > 21 else " "
+    )
+    residue_number = residue_number_override or (
+        line[22:26].strip() if len(line) > 25 else "1"
+    )
+    insertion_code = line[26:27] if len(line) > 26 else " "
+    try:
+        residue_number_field = f"{int(residue_number):4d}"
+    except (TypeError, ValueError):
+        residue_number_field = str(residue_number)[-4:].rjust(4)
+
+    return (
+        f"{record:<6.6s}{serial:5d} {atom_name}{altloc[:1]}"
+        f"{residue_name:>3.3s} {str(chain or ' ')[:1]}"
+        f"{residue_number_field}{insertion_code[:1]}   "
+        f"{x:8.3f}{y:8.3f}{z:8.3f}{occupancy:6.2f}{b_factor:6.2f}"
+        f"          {element:>2.2s}\n"
+    )
+
+
+def _write_docked_poses_pdb(models: dict[int, list[str]], destination: Path) -> None:
+    """Write every Vina pose to a multi-model PDB file."""
+    output = ["REMARK   Generated by BioToolsKit Dock from AutoDock Vina PDBQT poses.\n"]
+    for model_number, atom_lines in models.items():
+        output.append(f"MODEL     {model_number:4d}\n")
+        for serial, atom_line in enumerate(atom_lines, start=1):
+            output.append(_pdbqt_atom_to_pdb(atom_line, serial))
+        output.append("ENDMDL\n")
+    output.append("END\n")
+    destination.write_text("".join(output), encoding="ascii", newline="\n")
+
+
+def _write_best_affinity_complex_pdb(
+    receptor_pdbqt: Path,
+    best_pose_atoms: Sequence[str],
+    destination: Path,
+    *,
+    best_mode: int,
+    best_affinity: float | None,
+) -> None:
+    """Combine the prepared receptor with one best-affinity ligand pose."""
+    try:
+        receptor_lines = receptor_pdbqt.read_text(encoding="utf-8", errors="strict").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DockingExecutionError(f"Could not read prepared receptor PDBQT: {exc}") from exc
+
+    receptor_atoms = [
+        line for line in receptor_lines if line.startswith(("ATOM  ", "HETATM"))
+    ]
+    if not receptor_atoms:
+        raise DockingExecutionError("Prepared receptor PDBQT has no atom records for complex export.")
+
+    affinity_text = f"{best_affinity:.2f} kcal/mol" if best_affinity is not None else "not reported"
+    output = [
+        "REMARK   Best-affinity receptor-ligand complex generated by BioToolsKit Dock.\n",
+        f"REMARK   AutoDock Vina mode {best_mode}; affinity {affinity_text}.\n",
+    ]
+    serial = 1
+    for atom_line in receptor_atoms:
+        output.append(_pdbqt_atom_to_pdb(atom_line, serial))
+        serial += 1
+    output.append(f"TER   {serial:5d}\n")
+    serial += 1
+    for atom_line in best_pose_atoms:
+        output.append(_pdbqt_atom_to_pdb(
+            atom_line,
+            serial,
+            record_override="HETATM",
+            chain_override="Z",
+            residue_name_override="LIG",
+            residue_number_override="1",
+        ))
+        serial += 1
+    output.append("END\n")
+    destination.write_text("".join(output), encoding="ascii", newline="\n")
+
+
+def _export_docking_pdb_files(
+    receptor_pdbqt: Path,
+    poses_pdbqt: Path,
+    poses_pdb: Path,
+    best_complex_pdb: Path,
+    affinities: Sequence[AffinityResult],
+) -> None:
+    """Create all-pose PDB and the complex for the lowest-energy Vina mode."""
+    models = _read_pdbqt_models(poses_pdbqt)
+    _write_docked_poses_pdb(models, poses_pdb)
+
+    if affinities:
+        best = min(affinities, key=lambda item: (item.affinity_kcal_mol, item.mode))
+        best_mode = best.mode
+        best_affinity: float | None = best.affinity_kcal_mol
+    else:
+        best_mode = next(iter(models))
+        best_affinity = None
+
+    best_atoms = models.get(best_mode)
+    if not best_atoms:
+        raise DockingExecutionError(
+            f"The best-affinity Vina mode ({best_mode}) is missing from the docked pose file."
+        )
+    _write_best_affinity_complex_pdb(
+        receptor_pdbqt, best_atoms, best_complex_pdb,
+        best_mode=best_mode, best_affinity=best_affinity,
+    )
+
+
 def _create_workdir(workdir: str | Path | None) -> Path:
     if workdir is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -409,6 +615,14 @@ def run_vina(
                 "AutoDock Vina returned success but did not create a non-empty docked pose file. "
                 f"Review {runner_log} and {vina_log}."
             )
+        affinities = parse_affinities(stdout)
+        _export_docking_pdb_files(
+            receptor,
+            output_file,
+            work / "docked_poses.pdb",
+            work / "best_affinity_complex.pdb",
+            affinities,
+        )
         status = "completed"
     except DockingCancelledError:
         status = "cancelled"
@@ -462,7 +676,10 @@ def _write_report(
         },
         "settings": asdict(settings), "return_code": return_code,
         "outputs": {
-            "poses": str(output_file) if output_file.exists() else None,
+            "poses_pdbqt": str(output_file) if output_file.exists() else None,
+            "poses_pdb": str(output_file.with_suffix(".pdb")) if output_file.with_suffix(".pdb").exists() else None,
+            "best_affinity_complex_pdb": str(output_file.with_name("best_affinity_complex.pdb"))
+                if output_file.with_name("best_affinity_complex.pdb").exists() else None,
             "vina_log": str(vina_log) if vina_log.exists() else None,
             "runner_log": str(runner_log) if runner_log.exists() else None,
         },
