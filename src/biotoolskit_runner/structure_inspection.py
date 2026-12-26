@@ -490,7 +490,7 @@ def inspect_ligand_structure(
     }
 
 
-def _decode_base64_field(def _decode_base64_field(encoded: Any, label: str) -> bytes:
+def _decode_base64_field(encoded: Any, label: str) -> bytes:
     if not isinstance(encoded, str):
         raise ValueError(f"{label} must be a base64 string.")
     maximum_encoded = ((MAX_INSPECTION_BYTES + 2) // 3) * 4
