@@ -13,6 +13,7 @@ import pytest
 
 from biotoolskit_runner.api import (
     DEFAULT_ALLOWED_ORIGIN,
+    _parse_job_request,
     _parse_preparation_request,
     PAIRING_TTL_SECONDS,
     create_local_server,
@@ -283,9 +284,10 @@ def _pair_token(server):
     return payload["token"]
 
 
-def _pdbqt_bytes(atom_name="C"):
+def _pdbqt_bytes(atom_name="C", x=1.0, y=2.0, z=3.0):
     return (
-        f"ATOM      1 {atom_name:<4} LIG A   1       1.000   2.000   3.000  1.00  0.00     0.000 C\nEND\n"
+        f"ATOM      1 {atom_name:<4} LIG A   1    "
+        f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00     0.000 C\nEND\n"
     ).encode("utf-8")
 
 
@@ -341,7 +343,24 @@ def test_job_submission_validates_payload_and_docking_settings(api_server):
     invalid["settings"]["center_z"] = 1000.01
     status, payload, _ = request(api_server, "POST", "/v1/jobs", body=invalid, headers=headers)
     assert status == 400
-    assert "center coordinates" in payload["message"]
+    assert "does not overlap the receptor" in payload["message"]
+
+
+def test_job_parser_accepts_receptor_translated_beyond_old_absolute_limit():
+    body = _job_body()
+    body["receptor_base64"] = base64.b64encode(
+        _pdbqt_bytes("N", x=1501.0, y=1502.0, z=1503.0)
+    ).decode("ascii")
+    body["settings"].update({
+        "center_x": 1501.0, "center_y": 1502.0, "center_z": 1503.0,
+    })
+
+    receptor, ligand, settings = _parse_job_request(body)
+
+    assert receptor
+    assert ligand
+    assert settings.center_x == 1501.0
+    assert settings.center_z == 1503.0
 
 
 def test_job_submit_status_and_artifact_download(api_server, tmp_path):
